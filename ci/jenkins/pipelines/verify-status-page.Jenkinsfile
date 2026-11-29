@@ -79,16 +79,48 @@ pipeline {
                 // m3.0.6 T2（E2）：HTML 必含"覆盖矩阵"块与三项标签（自检21项/评审流/隔离演练），
                 // 并明确"总判 PASS 仅代表 21 项"边界文案。缺任一 → FAILURE。
                 // 覆盖矩阵为信息项：drill.result 缺失时显示 unknown 不判红（本断言只校验结构标签存在）。
+                // m3.0.7 T4（F4）：HTML 必含"采集时间"列与 24h 陈旧说明文案。
                 sh '''
                     set -uo pipefail
                     H=/opt/orgflow/reports/latest.html
                     rc=0
                     [ -f "$H" ] || { echo "✗ 缺 $H"; exit 1; }
-                    for kw in 覆盖矩阵 自检 21 项 feat-review-flow 隔离演练 verify-restore-drill "总判 PASS 仅代表 21 项"; do
+                    for kw in 覆盖矩阵 自检 21 项 feat-review-flow 隔离演练 verify-restore-drill "总判 PASS 仅代表 21 项" 采集时间; do
                       if grep -qF "$kw" "$H"; then echo "[覆盖] ✓ 含 $kw"; else echo "✗ HTML 缺覆盖矩阵标签: $kw"; rc=1; fi
                     done
                     # m3.0.6 T5（E4）：时效文案须为 6h 阈值（旧版 24h/数据已过期 视为过期实现）。
                     if grep -qF '超过 6 小时视为过期' "$H"; then echo "[时效] ✓ 6h 阈值文案存在"; else echo "✗ HTML 缺 6h 阈值文案"; rc=1; fi
+                    # m3.0.7 T4（F4）：24h 陈旧说明文案。
+                    if grep -qF '超过 24 小时标注' "$H"; then echo "[采集] ✓ 24h 陈旧说明存在"; else echo "✗ HTML 缺 24h 陈旧说明"; rc=1; fi
+                    exit "$rc"
+                '''
+            }
+        }
+        stage('report-signal-hidden') {
+            steps {
+                // m3.0.7 T2（F2）：信号点文件不得公网可读——旧路径与新 .internal/ 路径的
+                // .auto_backup.signal/.coverage.signal 必须全 404；正常 latest.html 仍 200。
+                // 经 Caddy 回环 + Host 头探测（与 verify-feature.sh urls 同法，不依赖公网抖动）。
+                sh '''
+                    set -uo pipefail
+                    DEFAULTS=/opt/orgflow/config/defaults.env
+                    PH="$(sed -n 's/^PUBLIC_HOST=//p' "$DEFAULTS" | head -1)"
+                    PP="$(sed -n 's/^PUBLIC_PORT=//p' "$DEFAULTS" | head -1)"; PP="${PP:-18081}"
+                    CI="$(sed -n 's/^IP_CADDY=//p' "$DEFAULTS" | head -1)"; CI="${CI:-192.168.90.10}"
+                    rc=0
+                    echo "[信号隐藏] Caddy 回环 http://$CI:$PP Host=$PH"
+                    for p in \
+                      /reports/selfcheck/.auto_backup.signal \
+                      /reports/selfcheck/.coverage.signal \
+                      /reports/selfcheck/.internal/.auto_backup.signal \
+                      /reports/selfcheck/.internal/.coverage.signal; do
+                        code="$(curl -s -o /dev/null -w '%{http_code}' -m 6 -H "Host: $PH" "http://$CI:$PP$p" 2>/dev/null)"
+                        echo "  $p -> $code"
+                        [ "$code" = "404" ] || { echo "✗ 信号点文件未 404: $p -> $code"; rc=1; }
+                    done
+                    code="$(curl -s -o /dev/null -w '%{http_code}' -m 6 -H "Host: $PH" "http://$CI:$PP/reports/selfcheck/latest.html" 2>/dev/null)"
+                    echo "  /reports/selfcheck/latest.html -> $code"
+                    [ "$code" = "200" ] || { echo "✗ 正常报告页非 200: $code"; rc=1; }
                     exit "$rc"
                 '''
             }

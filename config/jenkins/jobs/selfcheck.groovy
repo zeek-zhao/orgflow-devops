@@ -4,7 +4,7 @@
 def pipelineText = new File('/opt/orgflow/ci/jenkins/pipelines/selfcheck.Jenkinsfile').text
 
 pipelineJob('selfcheck') {
-    description('自检编排（M2.4）：按 ci/selfcheck/checks.tsv 调子 Job + 生成自包含 HTML/JSON 报告。参数 INCLUDE/EXCLUDE/NEGATIVE/TIMEOUT_MIN。')
+    description('自检编排（M2.4）：按 ci/selfcheck/checks.tsv 调子 Job + 生成自包含 HTML/JSON 报告。参数 INCLUDE/EXCLUDE/NEGATIVE/TIMEOUT_MIN/SELFCHECK_RUN_ID（M3.0.7 信号身份）。')
     logRotator { daysToKeep(14); numToKeep(20) }
     parameters {
         stringParam('INCLUDE', '', '逗号分隔的 id；留空=全部')
@@ -12,6 +12,9 @@ pipelineJob('selfcheck') {
         stringParam('EXCLUDE', 'feat-review-flow', '逗号分隔要跳过的 id；默认跳过 heavy 评审流（单独定时跑）')
         booleanParam('NEGATIVE', false, '演示报告失败态：强制第一条判 FAIL，不影响真实子 Job')
         stringParam('TIMEOUT_MIN', '20', '总超时（分钟）')
+        // M3.0.7 T1（F1）：本轮 run_id（<epoch>-<pid>），由 jenkins-trigger.sh pre-hook 传入；
+        // selfcheck 读信号后比对 run_id 与 ts，判定信号是否本轮。UI 直接触发时留空→只校验 ts。
+        stringParam('SELFCHECK_RUN_ID', '', '本轮运行标识（pre-hook 注入）；留空=仅校验信号 ts')
     }
     definition {
         cps {

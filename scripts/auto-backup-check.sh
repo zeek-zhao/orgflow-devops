@@ -10,28 +10,42 @@
 #   - <=20h 且目录存在：跳过，结果 SKIP(age=Xh)；
 #   - >20h 或缺失：前台执行一次 scripts/backup-run.sh（单次，非定时）；
 #     rc=0 → OK(age=Xh)；rc!=0 → FAIL(rc=N)（backup-run.sh 已把失败态写进 status.json）。
-# 结果以 JSON 写入信号文件 <signal>（默认 /reports/selfcheck/.auto_backup.signal），
-#   供 selfcheck.Jenkinsfile 在报告里新增 backup_auto 字段并把 FAIL 拉红总判。
+# 结果以纯文本信号写入报告卷 .internal/ 子目录（controller 无 jq/python3，直接 cat+split 消费）。
+#
+# M3.0.7 T1（F1）：信号带身份与时效——单行格式
+#   sig=1|run_id=<epoch>-<pid>|ts=<UTC ISO8601>|status=<SKIP|OK|FAIL>|age=<Xh>|rc=<N>|detail=<...>
+#   run_id 由 jenkins-trigger.sh 生成并 export SELFCHECK_RUN_ID（同一轮构建两信号共享）。
+# M3.0.7 T2（F2）：信号落到报告卷非公开子目录 .internal/（Caddy 对 /reports/*/.* 返回 404）。
+# M3.0.7 T3（F3）：报告卷宿主路径统一由 scripts/lib/reports-path.sh 解析，不再硬编码。
 #
 # 用法: bash scripts/auto-backup-check.sh [信号文件路径]
 # 环境变量：BACKUP_ROOT（默认 /data/backups）、AUTO_BACKUP=false（显式关闭，钩子侧也应判断）、
-#   SELFCHECK_REPORTS_HOST（宿主侧报告卷真实路径，默认 /ags/workbuddy-data/docker-main/volumes/orgflow-minimal_selfcheck_reports/_data）、
+#   SELFCHECK_REPORTS_HOST（宿主侧报告卷真实路径，缺省由 docker volume inspect 解析）、
+#   SELFCHECK_RUN_ID（本轮运行标识 <epoch>-<pid>，缺省自行生成）、
 #   BACKUP_FAKE_NOW（仅测试注入"当前时间"，用于造 27h 旧 latest）、
 #   BACKUP_TAR_ALWAYS_FAIL=1（仅反证：让 backup-run.sh 失败）。
-# 信号为纯文本单行 status|age_h|rc|detail（controller 无 jq/python3，直接 cat+split 消费）。
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-REPORTS_HOST="${SELFCHECK_REPORTS_HOST:-/ags/workbuddy-data/docker-main/volumes/orgflow-minimal_selfcheck_reports/_data}"
-SIGNAL="${1:-$REPORTS_HOST/.auto_backup.signal}"
+# shellcheck source=lib/reports-path.sh
+source "$REPO/scripts/lib/reports-path.sh"
+REPORTS_HOST="$(resolve_reports_host)" || exit 1
+# M3.0.7 T2：信号移到非公开子目录 .internal/，公网 dotfile 由 Caddy 404。
+SIGNAL="${1:-$REPORTS_HOST/.internal/.auto_backup.signal}"
 BACKUP_ROOT="${BACKUP_ROOT:-/data/backups}"
 THRESHOLD_H="${AUTO_BACKUP_AGE_H:-20}"
 mkdir -p "$(dirname "$SIGNAL")"
+
+# M3.0.7 T1：run_id 与 ts 生成（无 jq/python 依赖，纯 shell）。
+# 优先用 jenkins-trigger.sh 传入的 SELFCHECK_RUN_ID，保证同轮两信号一致；缺省自行生成。
+RUN_ID="${SELFCHECK_RUN_ID:-$(date -u +%s)-$$}"
+TS="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
 write_signal() {
   # $1=status(SKIP/OK/FAIL) $2=age_h $3=rc $4=detail；detail 内不得含 '|'
   local status="$1" age="$2" rc="$3" detail="$4"
   detail="$(printf '%s' "$detail" | tr '|' '/')"
-  printf '%s|%s|%s|%s\n' "$status" "$age" "$rc" "$detail" > "$SIGNAL"
+  printf 'sig=1|run_id=%s|ts=%s|status=%s|age=%s|rc=%s|detail=%s\n' \
+    "$RUN_ID" "$TS" "$status" "$age" "$rc" "$detail" > "$SIGNAL"
 }
 
 now_epoch() {
@@ -53,7 +67,7 @@ if [ -n "$latest" ] && [ -d "$latest" ]; then
   fi
 fi
 
-echo "[auto-backup] latest=${latest:-无} age=${age_h}h 阈值=${THRESHOLD_H}h"
+echo "[auto-backup] latest=${latest:-无} age=${age_h}h 阈值=${THRESHOLD_H}h run_id=$RUN_ID ts=$TS"
 if [ -n "$latest" ] && [ -d "$latest" ] && [ "$age_h" -le "$THRESHOLD_H" ]; then
   echo "[auto-backup] SKIP(age=${age_h}h ≤${THRESHOLD_H}h)"
   write_signal "SKIP" "$age_h" 0 "age=${age_h}h <= ${THRESHOLD_H}h"

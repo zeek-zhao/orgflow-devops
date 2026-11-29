@@ -151,9 +151,16 @@ def get_status_html():
 
 
 # r5 §4-8：4 条 308 跳转 + /status 反代（HTML 由 router GET /status 唯一提供，不再内联）
-PUBLIC_FIXED = """    @status path /status
+PUBLIC_FIXED = r"""    @status path /status
     handle @status {
         reverse_proxy router:8080
+    }
+
+    # M3.0.7 T2（F2）：报告卷内点文件（信号等）一律 404，先于 handle_path 命中。
+    # 与 config/Caddyfile 同步：^/reports/(?:[^/]*/)*\.[^/]*$ 覆盖任意层级 dotfile。
+    @reportsDotfile path_regexp ^/reports/(?:[^/]*/)*\.[^/]*$
+    handle @reportsDotfile {
+        respond 404
     }
 
     # M2.4 Phase3：自检报告（共享卷 ro /srv/reports），no-store + 静态文件服务。

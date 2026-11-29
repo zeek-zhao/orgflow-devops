@@ -11,12 +11,20 @@ def selected = []
 def results = []
 def overall = 'n/a'
 // m3.0.6 T1（E1）：自检前备份补跑结果（由宿主 jenkins-trigger.sh pre-hook 写信号文件）。
-// 字段值：SKIP(age=Xh) / OK(age=Xh) / FAIL(rc=N) / unknown（未走钩子，如 UI 直接触发）。
+// 字段值：SKIP(age=Xh) / OK(age=Xh) / FAIL(rc=N) / STALE(信号非本轮) / unknown（未走钩子/缺信号）。
 def backupAuto = 'unknown'
 def backupAutoDetail = ''
 // m3.0.6 T2（E2）：覆盖矩阵三项摘要，供报告顶部展示"21 项之外还有评审流/演练"。
+// m3.0.7：信号过期（ts 超 15min / run_id 不符）时评审流/演练值写 unknown(信号过期)。
 def covReview = 'unknown'
 def covDrill = 'unknown'
+// m3.0.7 T4（F4）：覆盖数据采集时间（评审流/演练结果时间较早者，UTC ISO8601），
+// 供覆盖矩阵两行显示采集时间，>24h 标"陈旧"（信息项，不判红）。缺失写 unknown。
+def covCollectedAt = 'unknown'
+def covAgeH = ''
+def covStale = 'NO'
+// m3.0.7 T1（F1）：信号提示行——STALE/unknown 时在页面显式写"未走 pre-hook，请用 make selfcheck / verify-all 触发"。
+def signalHint = ''
 
 pipeline {
     agent none
@@ -82,33 +90,101 @@ pipeline {
                     def nFail = results.count{it.result in ['FAIL','UNKNOWN','ABORTED']}
                     def nSkip = results.count{it.result == 'SKIPPED'}
                     overall = (nFail > 0) ? 'FAIL' : (nSkip > 0 ? 'PARTIAL' : 'PASS')
-                        // m3.0.6 T1/T2：读宿主 pre-hook 写的纯文本信号（controller 无 jq/python3，直接 cat+split）。
-                        // 信号由宿主写在共享报告卷（宿主真实路径 != controller /reports/selfcheck，但同卷），
-                        // 格式为单行 a|b|c|d。FAIL 拉红总判；覆盖矩阵为信息项不判红。
-                        node('built-in') {
-                        def line = sh(script: 'cat /reports/selfcheck/.auto_backup.signal 2>/dev/null || true', returnStdout: true).trim()
-                        if (line) {
-                            def f = line.split('\\|', -1)
-                            def st = f.length > 0 ? f[0] : ''
-                            def age = f.length > 1 ? f[1] : '0'
-                            def rc = f.length > 2 ? f[2] : '0'
-                            backupAutoDetail = f.length > 3 ? f[3] : ''
-                            if (st == 'SKIP') backupAuto = "SKIP(age=${age}h)"
-                            else if (st == 'OK') backupAuto = "OK(age=${age}h)"
-                            else if (st == 'FAIL') { backupAuto = "FAIL(rc=${rc})"; overall = 'FAIL' }
-                            echo "备份补跑信号: status=${st} age=${age}h rc=${rc} → backup_auto=${backupAuto}"
+                    // ---- m3.0.7 T1/T2/T4：信号身份、时效与路径加固 ----
+                    // 信号由宿主 pre-hook 写在共享报告卷的 .internal/ 子目录（公网 dotfile 404，F2），
+                    // 格式为单行 key=value|...：sig=1|run_id=..|ts=..|status=..（备份）/ collected_at=..（覆盖）。
+                    // controller 无 jq/python3，直接用 shell 拆 key=value；用 date -d 把 ts 转 epoch 做时效判断。
+                    // 判定：sig!=1 或 ts 距本次构建开始>15min 或 run_id 与本次参数不符 → STALE（不判红，信息项）。
+                    node('built-in') {
+                        def buildStartSec = sh(script: 'date +%s', returnStdout: true).trim().toLong()
+                        def passedRunId = (params.SELFCHECK_RUN_ID ?: '').trim()
+                        echo "信号校验基准: build_start_epoch=${buildStartSec} passed_run_id=${passedRunId ?: '(空,仅校验ts)'}"
+
+                        // 通用：把 key=value|... 解析成 Map（含 '=' 的值只按首个 '=' 切，避免 detail/摘要被截断）。
+                        def parseSig = { String ln ->
+                            def m = [:]
+                            ln.split('\\|').each { kv ->
+                                def i = kv.indexOf('=')
+                                if (i > 0) m[kv.substring(0, i)] = kv.substring(i + 1)
+                            }
+                            return m
+                        }
+                        // 通用：ISO8601 Z 串 → epoch 秒（date -d 兼容，非法返回 null）。
+                        def tsEpoch = { String s ->
+                            if (!s) return null
+                            def r = sh(script: "date -d '${s}' +%s 2>/dev/null || echo BAD", returnStdout: true).trim()
+                            return r == 'BAD' ? null : r.toLong()
+                        }
+                        // 通用：信号是否本轮——返回 null=可信，否则为 STALE 原因串。
+                        def staleReason = { Map m, String which ->
+                            if (m.sig != '1') return "sig!=1(旧格式或非信号)"
+                            def e = tsEpoch(m.ts)
+                            if (e == null) return "ts 不可解析"
+                            if (Math.abs(buildStartSec - e) > 900L) return "ts 距构建开始>15min(ts=${m.ts})"
+                            if (passedRunId && m.run_id && m.run_id != passedRunId) \
+                                return "run_id 不符(信号=${m.run_id} 本轮=${passedRunId})"
+                            return null
+                        }
+
+                        // --- 备份补跑信号 .internal/.auto_backup.signal ---
+                        def bline = sh(script: 'cat /reports/selfcheck/.internal/.auto_backup.signal 2>/dev/null || true', returnStdout: true).trim()
+                        if (bline) {
+                            def m = parseSig(bline)
+                            def why = staleReason(m, 'backup')
+                            if (why != null) {
+                                backupAuto = 'STALE(信号非本轮)'
+                                backupAutoDetail = why
+                                signalHint = '未走 pre-hook，请用 make selfcheck / verify-all 触发'
+                                echo "备份补跑信号 STALE（不判红）: ${why}"
+                            } else {
+                                def st = m.status ?: ''
+                                def age = m.age ?: '0'
+                                def rc = m.rc ?: '0'
+                                backupAutoDetail = m.detail ?: ''
+                                if (st == 'SKIP') backupAuto = "SKIP(age=${age}h)"
+                                else if (st == 'OK') backupAuto = "OK(age=${age}h)"
+                                else if (st == 'FAIL') { backupAuto = "FAIL(rc=${rc})"; overall = 'FAIL' }
+                                else { backupAuto = "unknown(status=${st})" }
+                                echo "备份补跑信号可信: status=${st} age=${age}h rc=${rc} run_id=${m.run_id} → backup_auto=${backupAuto}"
+                            }
                         } else {
+                            signalHint = '未走 pre-hook，请用 make selfcheck / verify-all 触发'
                             echo "备份补跑信号缺失（未走 pre-hook / UI 直接触发）：backup_auto=unknown（不判红）"
                         }
-                        def cline = sh(script: 'cat /reports/selfcheck/.coverage.signal 2>/dev/null || true', returnStdout: true).trim()
+
+                        // --- 覆盖矩阵信号 .internal/.coverage.signal ---
+                        def cline = sh(script: 'cat /reports/selfcheck/.internal/.coverage.signal 2>/dev/null || true', returnStdout: true).trim()
                         if (cline) {
-                            def cf = cline.split('\\|', -1)
-                            covReview = cf.length > 0 && cf[0] ? cf[0] : 'unknown'
-                            covDrill = cf.length > 1 && cf[1] ? cf[1] : 'unknown'
+                            def m = parseSig(cline)
+                            def why = staleReason(m, 'coverage')
+                            if (why != null) {
+                                covReview = 'unknown(信号过期)'
+                                covDrill = 'unknown(信号过期)'
+                                covCollectedAt = 'unknown'
+                                if (!signalHint) signalHint = '未走 pre-hook，请用 make selfcheck / verify-all 触发'
+                                echo "覆盖矩阵信号 STALE（不判红）: ${why}"
+                            } else {
+                                covReview = m.review ?: 'unknown'
+                                covDrill = m.drill ?: 'unknown'
+                                covCollectedAt = m.collected_at ?: 'unknown'
+                                // T4：算采集年龄（小时）；>24h 标陈旧（信息项，不判红）。
+                                def ce = tsEpoch(covCollectedAt)
+                                if (ce != null) {
+                                    def ageSec = Math.max(0L, buildStartSec - ce)
+                                    covAgeH = ageSec.intdiv(3600).toString()
+                                    covStale = (ageSec > 86400L) ? 'YES' : 'NO'
+                                } else {
+                                    covAgeH = 'unknown'
+                                    covStale = 'YES'  // 采集时间不可解析，按陈旧显示（不判红）
+                                }
+                                echo "覆盖矩阵信号可信: review=${covReview} drill=${covDrill} collected_at=${covCollectedAt} age=${covAgeH}h stale=${covStale}"
+                            }
+                        } else {
+                            if (!signalHint) signalHint = '未走 pre-hook，请用 make selfcheck / verify-all 触发'
+                            echo "覆盖矩阵信号缺失（未走 pre-hook）：覆盖值=unknown（不判红）"
                         }
-                        echo "覆盖矩阵信号: review_flow=${covReview} restore_drill=${covDrill}"
                     }
-                    echo "总判=${overall} FAIL=${nFail} SKIPPED=${nSkip} backup_auto=${backupAuto}"
+                    echo "总判=${overall} FAIL=${nFail} SKIPPED=${nSkip} backup_auto=${backupAuto} signal_hint=${signalHint}"
                 }
             }
         }
@@ -190,8 +266,8 @@ pipeline {
                         ''', returnStdout: true).trim()
                         if (!mechanism) mechanism = 'unknown'
                         echo "报告 mechanism 来源独立化：mechanism=${mechanism}"
-                        def json = buildJson(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
-                        def html = renderHtml(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
+                        def json = buildJson(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
+                        def html = renderHtml(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
                         def reportDir = '/reports/selfcheck'
                         def base = "${reportDir}/selfcheck-${env.BUILD_NUMBER}"
                         writeFile file: "${base}.json", text: json
@@ -215,7 +291,7 @@ pipeline {
 }
 
 // 手工 JSON 序列化（沙箱无 groovy.json.JsonOutput）：字符串转义 + 拼接。
-def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
+def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
     def esc = { s -> (s ?: '').toString()
         .replace('\\', '\\\\').replace('"', '\\"')
         .replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') }
@@ -231,6 +307,8 @@ def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, 
         '","generated_at":"' + esc(generatedAt) + '","generator":"' + esc(generator) +
         '","backup_auto":"' + esc(backupAuto) + '","backup_auto_detail":"' + esc(backupAutoDetail) +
         '","coverage_review_flow":"' + esc(covReview) + '","coverage_restore_drill":"' + esc(covDrill) +
+        '","coverage_collected_at":"' + esc(covCollectedAt) + '","coverage_age_h":"' + esc(covAgeH) +
+        '","coverage_stale":"' + esc(covStale) + '","signal_hint":"' + esc(signalHint) +
         '","overall":"' + esc(overall) +
         '","result":"' + esc(overall) +
         '","commit":"' + esc(commit) + '","deployedHead":"' + esc(deployedHead) +
@@ -243,7 +321,7 @@ def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, 
 }
 
 // 自包含 HTML：内联 CSS、无外链、无 JS；表格 + 状态色块 + 总判 + 环境快照 + 未覆盖提示。
-def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
+def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
     def esc = { s -> (s ?: '').toString().replace('&','&amp;').replace('<','&lt;').replace('>','&gt;').replace('"','&quot;') }
     def color = overall=='PASS' ? '#2e7d32' : (overall=='FAIL' ? '#c62828' : '#ef6c00')
     def sb = ''
@@ -273,18 +351,25 @@ def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail,
         'var base="生成时间（UTC）：" + g + "（距现在 " + h + " 小时）";' +
         'if(h>6){t.textContent=base + "　✗ 超过 6 小时视为过期，请重跑 selfcheck";el.classList.add("stale");}' +
         'else{t.textContent=base + "　✓ 数据新鲜";}})();</script>'
-    // m3.0.6 T1（E1）：自检前备份补跑结果行。FAIL 标红，其余绿色/中性。
-    def baColor = (backupAuto?.startsWith('FAIL')) ? '#c62828' : ((backupAuto == 'unknown') ? '#556' : '#2e7d32')
+    // m3.0.6 T1（E1）：自检前备份补跑结果行。FAIL 标红，STALE 橙色，其余绿色/中性。
+    def baColor = (backupAuto?.startsWith('FAIL')) ? '#c62828' : (backupAuto?.startsWith('STALE') ? '#ef6c00' : ((backupAuto == 'unknown') ? '#556' : '#2e7d32'))
     sb = sb + '<p class="meta">自检前备份补跑（backup_auto）：<span style="color:' + baColor + ';font-weight:700">' + esc(backupAuto) +
         '</span>' + (backupAutoDetail ? '　<span class="ev">' + esc(backupAutoDetail) + '</span>' : '') + '</p>'
+    // m3.0.7 T1（F1）：信号提示行——STALE/unknown 时显式可见，不判红。
+    if (signalHint) sb = sb + '<p class="note" style="color:#c62828;font-weight:700">⚠ ' + esc(signalHint) + '</p>'
     // m3.0.6 T2（E2）：覆盖矩阵（固定三行）+ 边界声明。信息项，不参与总判。
+    // m3.0.7 T4（F4）：新增"采集时间"列；collected_at 距今>24h 显示"陈旧"（信息项，不判红）。
+    def staleMark = (covStale == 'YES') ? ' <span style="color:#c62828;font-weight:700">陈旧</span>' : ''
+    def covTimeCell = (covCollectedAt && covCollectedAt != 'unknown')
+        ? (esc(covCollectedAt) + '（' + esc(covAgeH) + 'h前）' + staleMark)
+        : '<span class="ev">unknown</span>'
     sb = sb + '<h2 style="font-size:1.05rem;margin-top:1.2rem">覆盖矩阵</h2>'
-    sb = sb + '<table><thead><tr><th>范围</th><th>是否纳入本轮总判</th><th>最近一次</th></tr></thead><tbody>'
-    sb = sb + '<tr><td>自检 21 项</td><td class="ok">已覆盖</td><td>本轮生成时间 ' + esc(generatedAt) + '</td></tr>'
-    sb = sb + '<tr><td>评审流（feat-review-flow）</td><td class="skip">未纳入（heavy）</td><td class="ev">' + esc(covReview) + '</td></tr>'
-    sb = sb + '<tr><td>隔离演练（verify-restore-drill）</td><td class="skip">未纳入</td><td class="ev">' + esc(covDrill) + '</td></tr>'
+    sb = sb + '<table><thead><tr><th>范围</th><th>是否纳入本轮总判</th><th>最近一次</th><th>采集时间</th></tr></thead><tbody>'
+    sb = sb + '<tr><td>自检 21 项</td><td class="ok">已覆盖</td><td>本轮生成时间 ' + esc(generatedAt) + '</td><td>' + esc(generatedAt) + '</td></tr>'
+    sb = sb + '<tr><td>评审流（feat-review-flow）</td><td class="skip">未纳入（heavy）</td><td class="ev">' + esc(covReview) + '</td><td class="ev">' + covTimeCell + '</td></tr>'
+    sb = sb + '<tr><td>隔离演练（verify-restore-drill）</td><td class="skip">未纳入</td><td class="ev">' + esc(covDrill) + '</td><td class="ev">' + covTimeCell + '</td></tr>'
     sb = sb + '</tbody></table>'
-    sb = sb + '<p class="note" style="color:#ef6c00">说明：总判 PASS 仅代表 21 项，不含评审流与隔离演练；后两项请查上表"最近一次"或单独触发。</p>'
+    sb = sb + '<p class="note" style="color:#ef6c00">说明：总判 PASS 仅代表 21 项，不含评审流与隔离演练；后两项请查上表"最近一次/采集时间"或单独触发。采集时间超过 24 小时标注"陈旧"（仅信息提示，不判红）。</p>'
     // m3.0.1 T4：报告顶部工作区实际头 / 报告 commit；m3.0.2 T6：顶部显示 commit/tag/consistent 三行真同源。
     def consColor = (consistent=='YES') ? '#2e7d32' : '#c62828'
     sb = sb + '<p class="meta">report_commit（报告采集头）：<span class="ev">' + esc(commit) + '</span></p>'

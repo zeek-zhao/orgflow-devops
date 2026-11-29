@@ -44,6 +44,15 @@
         reverse_proxy router:8080
     }
 
+    # M3.0.7 T2（F2）：报告卷内的点文件（信号 .auto_backup.signal/.coverage.signal 等）
+    # 一律 404，禁止经 file_server 外泄备份年龄/内部 Job 结果/时间戳。必须排在
+    # handle_path /reports/* 之前（先命中先执行）。覆盖 /reports/selfcheck/.xxx 与
+    # /reports/selfcheck/.internal/.xxx 两类；正常 latest.html/latest.json 不受影响。
+    @reportsDotfile path_regexp ^/reports/(?:[^/]*/)*\.[^/]*$
+    handle @reportsDotfile {
+        respond 404
+    }
+
     # M2.4 Phase3：自检报告（共享卷 Caddy 只读 /srv/reports，Jenkins 写 /reports/selfcheck）。
     # /reports/selfcheck/latest.html → strip /reports/ → selfcheck/latest.html → /srv/reports/selfcheck/latest.html。
     # no-store 确保报告不缓存（每次看最新）；静态文件服务，无 CGI/无外链。

@@ -2,6 +2,18 @@
 
 本文件记录 orgflow-devops（M0 最小 DevOps 底座 + M1 Jenkins）的版本变更。格式遵循「保持一个版本一段、新增在上」的轻量约定。
 
+## [m3.0.7-signal-trust] — 2026-11-29（信号别过期、别外泄）
+
+> 基线 `m3.0.6-backup-coverage`（tag 指 `924993e`），分支 `feat/m2-gerrit-cgit-harbor`，**不合并 main**，旧 tag 不移动。依据《OrgFlow M3.0.7 施工提示词：信号别过期、别外泄》。逐条实测见 `docs/records/执行日志/2026-11-29.md` 的 M3.0.7 小节。硬约束同前：无告警外发/监控/多环境/任何定时器/常驻守护/自动调度。
+>
+> - **T1 信号带身份与时效（F1）**：两个信号改单行 `sig=1|run_id=<epoch>-<pid>|ts=<ISO8601>|...`；`jenkins-trigger.sh` pre-hook 生成并 export `SELFCHECK_RUN_ID` 且作为参数传给 selfcheck（Job DSL 加该参数）；`selfcheck.Jenkinsfile` 解析信号后校验 `sig=1`、ts 距构建开始≤15min、run_id 与参数一致（UI 直触发无参数则只校验 ts），任一不满足 → `backup_auto=STALE(信号非本轮)`、`coverage_*=unknown(信号过期)`，页面显式写"未走 pre-hook，请用 make selfcheck / verify-all 触发"，STALE 为信息项不判红。反证：改 ts 到 3h 前→STALE、删信号→unknown、正常→SKIP+run_id 一致。
+> - **T2 信号文件公网不可读（F2）**：信号移到报告卷非公开子目录 `.internal/`；`config/Caddyfile` 与 router `PUBLIC_FIXED` 同步加 `@reportsDotfile path_regexp ... → respond 404`（含旧根目录路径与 .internal/ 新路径）；`verify-status-page` 加 `report-signal-hidden` stage 断言四类点文件全 404、latest.html 仍 200。实测旧/新路径 dotfile 均 404。
+> - **T3 报告卷路径自动解析（F3）**：新增 `scripts/lib/reports-path.sh`——优先 `SELFCHECK_REPORTS_HOST`，缺省 `docker volume inspect orgflow-minimal_selfcheck_reports --format '{{.Mountpoint}}'`，都失败明确报错退出（不静默写丢）；两个信号脚本共用，`check-selfcheck.sh` 断言不得再出现硬编码 `/ags/workbuddy-data`。
+> - **T4 覆盖矩阵加采集时间（F4）**：`coverage-signal.sh` 信号带 `collected_at`（评审流/演练结果时间较早者）；报告覆盖矩阵增"采集时间"列，>24h 标"陈旧"（信息项不判红）；JSON 增 `coverage_collected_at/coverage_age_h/coverage_stale`；`verify-status-page` 断言采集时间与 24h 陈旧文案。反证：collected_at 改到 30h 前→该行显示陈旧。
+> - **T5 收尾**：更新自检框架（信号协议/STALE 语义/触发入口）、CHANGELOG、执行日志；`make check`/`make test` 全绿；selfcheck 21 项绿、verify-all 22 项绿；打 annotated tag `m3.0.7-signal-trust`，git ls-remote 核验。
+>
+> **不做**：告警外发、监控组件、多环境、任何定时器、任何自动调度。
+
 ## [m3.0.6-backup-coverage] — 2026-11-29（备份别断供 + 报告别虚绿）
 
 > 基线 `m3.0.5-report-freshness`（tag 指 `2c568a9`），分支 `feat/m2-gerrit-cgit-harbor`，**不合并 main**，旧 tag 不移动。依据《OrgFlow M3.0.6 施工提示词：备份别断供、报告别虚绿》。逐条实测见 `docs/records/执行日志/2026-11-29.md` 的 M3.0.6 小节。硬约束同前：无告警外发/监控/多环境/任何定时器/常驻守护/自动调度。

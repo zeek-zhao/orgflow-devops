@@ -252,7 +252,46 @@ if ! grep -q 'h>6' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
   echo "✗ 新鲜度阈值未收紧到 6h（h>6 / 6h 文案，m3.0.6 T5）" >&2; rc=1
 fi
 
+# m3.0.7 T1（F1）：信号带身份与时效（sig=1/run_id/ts + STALE 判定 + run_id 参数）。
+if [ ! -f scripts/lib/reports-path.sh ] \
+   || ! grep -q 'sig=1' scripts/auto-backup-check.sh \
+   || ! grep -q 'sig=1' scripts/coverage-signal.sh \
+   || ! grep -q 'run_id' scripts/jenkins-trigger.sh \
+   || ! grep -q 'SELFCHECK_RUN_ID' config/jenkins/jobs/selfcheck.groovy \
+   || ! grep -q 'STALE' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q '> 900' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ 缺信号身份/时效实现（sig=1/run_id/ts/STALE/SELFCHECK_RUN_ID，m3.0.7 T1）" >&2; rc=1
+fi
+# m3.0.7 T2（F2）：信号移入 .internal/ + Caddy dotfile 404（两份配置同步）+ verify 断言。
+if ! grep -q '\.internal/' scripts/auto-backup-check.sh \
+   || ! grep -q '\.internal/' scripts/coverage-signal.sh \
+   || ! grep -q 'path_regexp' config/Caddyfile \
+   || ! grep -q 'reportsDotfile' services/router/server.py \
+   || ! grep -q 'report-signal-hidden' ci/jenkins/pipelines/verify-status-page.Jenkinsfile; then
+  echo "✗ 缺信号隐藏实现（.internal/ + Caddy path_regexp 404 + report-signal-hidden，m3.0.7 T2）" >&2; rc=1
+fi
+# m3.0.7 T3（F3）：报告卷路径自动解析，两个脚本共用 lib，不得硬编码旧绝对路径。
+if ! grep -q 'resolve_reports_host' scripts/lib/reports-path.sh \
+   || ! grep -q 'docker volume inspect' scripts/lib/reports-path.sh \
+   || ! grep -q 'SELFCHECK_REPORTS_HOST' scripts/lib/reports-path.sh \
+   || ! grep -q 'lib/reports-path.sh' scripts/auto-backup-check.sh \
+   || ! grep -q 'lib/reports-path.sh' scripts/coverage-signal.sh; then
+  echo "✗ 缺报告卷路径自动解析（reports-path.sh + 两脚本共用，m3.0.7 T3）" >&2; rc=1
+fi
+if grep -q '/ags/workbuddy-data' scripts/auto-backup-check.sh scripts/coverage-signal.sh; then
+  echo "✗ 信号脚本仍有硬编码 /ags/workbuddy-data 路径（m3.0.7 T3）" >&2; rc=1
+fi
+# m3.0.7 T4（F4）：采集时间列 + 24h 陈旧（信号 collected_at + 报告陈旧文案 + verify 断言）。
+if ! grep -q 'collected_at' scripts/coverage-signal.sh \
+   || ! grep -q 'coverage_collected_at' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q '采集时间' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q '陈旧' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q '采集时间' ci/jenkins/pipelines/verify-status-page.Jenkinsfile \
+   || ! grep -q '超过 24 小时标注' ci/jenkins/pipelines/verify-status-page.Jenkinsfile; then
+  echo "✗ 缺采集时间/陈旧实现（collected_at + 采集时间列 + 24h 陈旧，m3.0.7 T4）" >&2; rc=1
+fi
+
 if [[ $rc -eq 0 ]]; then
-  echo "✓ 自检清单门禁：${n} 项（表头/列/id 唯一/target 存在/verify-* 全覆盖/result+overall+mechanism+alive+instances/backup 断言字段；无 data-drill、无长定时 cron；m3.0.6 backup_auto/覆盖矩阵/6h 阈值）"
+  echo "✓ 自检清单门禁：${n} 项（表头/列/id 唯一/target 存在/verify-* 全覆盖/result+overall+mechanism+alive+instances/backup 断言字段；无 data-drill、无长定时 cron；m3.0.6 backup_auto/覆盖矩阵/6h 阈值；m3.0.7 信号身份时效/隐藏/路径解析/采集时间）"
 fi
 exit $rc

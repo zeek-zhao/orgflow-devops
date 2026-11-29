@@ -15,6 +15,12 @@ WAIT_N=$(( TIMEOUT_MIN * 60 / 3 ))
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# M3.0.7 T1（F1）：生成并 export 本轮 run_id，供两个 pre-hook 共享写进信号。
+# 格式 <epoch>-<pid>；selfcheck.Jenkinsfile 比对信号 run_id 与本次构建参数，
+# 不一致/ts 超 15min 即判 STALE（信号非本轮）。UI 直触发无 run_id 参数时只校验 ts。
+# 允许调用方预置 SELFCHECK_RUN_ID（桩测/反证场景）。
+export SELFCHECK_RUN_ID="${SELFCHECK_RUN_ID:-$(date -u +%s)-$$}"
+
 # M3.0.6 T1（E1）：自检触发前的备份补跑钩子（宿主侧，非定时器）。
 # Jenkins 容器内无 docker，backup-run.sh 只能在宿主跑；这里在触发 selfcheck 前调用
 # auto-backup-check.sh 读 latest 年龄，>20h/缺失则前台补一次备份，结果写信号文件供
@@ -49,6 +55,11 @@ try:
     print("1" if any(p.get("parameterDefinitions") for p in d.get("property",[])) else "0")
 except Exception:
     print("0")' 2>/dev/null)"
+# M3.0.7 T1（F1）：把本轮 run_id 作为构建参数传给 selfcheck，供 Jenkinsfile 比对信号身份。
+# 参数化 Job 走 buildWithParameters?QUERY，非参数化 Job 忽略该参数（仅 selfcheck 需要）。
+if [ "$JOB" = "selfcheck" ] && [ -n "$SELFCHECK_RUN_ID" ]; then
+  QUERY="${QUERY:+$QUERY&}SELFCHECK_RUN_ID=$SELFCHECK_RUN_ID"
+fi
 if [ "$has_params" = "1" ]; then
   turl="$JURL/job/$JOB/buildWithParameters"; [ -n "$QUERY" ] && turl="$turl?$QUERY"
 else
