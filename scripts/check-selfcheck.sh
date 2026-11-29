@@ -172,8 +172,8 @@ fi
 if ! grep -q 'generated_at' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
    || ! grep -q 'generator' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
    || ! grep -q 'data-generated-at' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
-   || ! grep -q '数据已过期' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
-  echo "✗ selfcheck.Jenkinsfile 缺报告时效字段/过期标记（generated_at/generator/数据已过期，m3.0.5 T2）" >&2; rc=1
+   || ! grep -qE '数据已过期|超过 6 小时视为过期' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ selfcheck.Jenkinsfile 缺报告时效字段/过期标记（generated_at/generator/过期标记，m3.0.5 T2 / m3.0.6 T5）" >&2; rc=1
 fi
 if ! grep -q 'report-freshness' ci/jenkins/pipelines/verify-status-page.Jenkinsfile \
    || ! grep -q 'generated_at' ci/jenkins/pipelines/verify-status-page.Jenkinsfile; then
@@ -214,7 +214,45 @@ fi
 if [[ "$n" -ne 22 ]]; then
   echo "✗ checks.tsv 数据行=$n != 22（m3.0.3 T2 删 data-drill 后应为 22 行，报告 selected=21 项）" >&2; rc=1
 fi
+# m3.0.6 T1（E1）：自检前备份补跑（宿主钩子 + 信号 + backup_auto 字段 + FAIL 拉红，非定时器）。
+if [ ! -f scripts/auto-backup-check.sh ] \
+   || ! grep -q 'backup-run.sh' scripts/auto-backup-check.sh \
+   || ! grep -q 'AUTO_BACKUP' scripts/jenkins-trigger.sh; then
+  echo "✗ 缺自检前备份补跑钩子（auto-backup-check.sh / jenkins-trigger AUTO_BACKUP，m3.0.6 T1）" >&2; rc=1
+fi
+if ! grep -q 'backup_auto' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q "backupAuto = \"FAIL(rc=\${rc})\"" ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q "overall = 'FAIL'" ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ selfcheck 缺 backup_auto 字段/FAIL 拉红（m3.0.6 T1）" >&2; rc=1
+fi
+
+# m3.0.6 T2（E2）：覆盖矩阵（信号 + HTML 三行 + 边界文案 + verify-status-page 断言）。
+if [ ! -f scripts/coverage-signal.sh ] \
+   || ! grep -q 'coverage-signal.sh' scripts/jenkins-trigger.sh \
+   || ! grep -q '覆盖矩阵' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q '总判 PASS 仅代表 21 项' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ 缺覆盖矩阵实现（coverage-signal.sh / HTML 三行 / 边界文案，m3.0.6 T2）" >&2; rc=1
+fi
+if ! grep -q 'report-coverage' ci/jenkins/pipelines/verify-status-page.Jenkinsfile \
+   || ! grep -q '覆盖矩阵' ci/jenkins/pipelines/verify-status-page.Jenkinsfile; then
+  echo "✗ verify-status-page 缺 report-coverage 断言（m3.0.6 T2）" >&2; rc=1
+fi
+
+# m3.0.6 T3（E3）：verify-all 实跑暴露的参数化 Job 触发端点 bug——jenkins-trigger 探测参数定义选端点 + 400 回退。
+if ! grep -q 'parameterDefinitions' scripts/jenkins-trigger.sh \
+   || ! grep -q 'buildWithParameters' scripts/jenkins-trigger.sh \
+   || ! grep -q '"$code" = "400"' scripts/jenkins-trigger.sh; then
+  echo "✗ jenkins-trigger.sh 缺参数化 Job 端点选择/400 回退（m3.0.6 T3：verify-all 实跑修复）" >&2; rc=1
+fi
+
+# m3.0.6 T5（E4）：新鲜度阈值 6h + 文案。
+if ! grep -q 'h>6' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q '超过 6 小时视为过期' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q '超过 6 小时视为过期' ci/jenkins/pipelines/verify-status-page.Jenkinsfile; then
+  echo "✗ 新鲜度阈值未收紧到 6h（h>6 / 6h 文案，m3.0.6 T5）" >&2; rc=1
+fi
+
 if [[ $rc -eq 0 ]]; then
-  echo "✓ 自检清单门禁：${n} 项（表头/列/id 唯一/target 存在/verify-* 全覆盖/result+overall+mechanism+alive+instances/backup 断言字段；无 data-drill、无长定时 cron）"
+  echo "✓ 自检清单门禁：${n} 项（表头/列/id 唯一/target 存在/verify-* 全覆盖/result+overall+mechanism+alive+instances/backup 断言字段；无 data-drill、无长定时 cron；m3.0.6 backup_auto/覆盖矩阵/6h 阈值）"
 fi
 exit $rc

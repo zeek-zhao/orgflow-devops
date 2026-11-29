@@ -12,6 +12,26 @@ case "$TIMEOUT_MIN" in ''|*[!0-9]*) TIMEOUT_MIN=6;; esac
 [ "$TIMEOUT_MIN" -gt 0 ] 2>/dev/null || TIMEOUT_MIN=6
 WAIT_N=$(( TIMEOUT_MIN * 60 / 3 ))
 [[ -n "$JOB" && -n "$P" ]] || { echo "usage: jenkins-trigger.sh <job> [paramsQuery] (需 JENKINS_PASS)" >&2; exit 2; }
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# M3.0.6 T1（E1）：自检触发前的备份补跑钩子（宿主侧，非定时器）。
+# Jenkins 容器内无 docker，backup-run.sh 只能在宿主跑；这里在触发 selfcheck 前调用
+# auto-backup-check.sh 读 latest 年龄，>20h/缺失则前台补一次备份，结果写信号文件供
+# selfcheck 报告消费。AUTO_BACKUP=false 可显式关闭（手动巡检/反证场景）。
+if [ "$JOB" = "selfcheck" ] && [ "${AUTO_BACKUP:-true}" != "false" ]; then
+  if [ -f "$SCRIPT_DIR/auto-backup-check.sh" ]; then
+    echo "=== [pre-hook] 自检前备份新鲜度检查（非定时器，单次）==="
+    bash "$SCRIPT_DIR/auto-backup-check.sh" || echo "⚠ [pre-hook] 备份钩子异常（不中断触发，报告将显示）"
+  fi
+fi
+
+# M3.0.6 T2（E2）：覆盖矩阵信号（评审流/演练摘要）。宿主读 Jenkins API + drill.result，
+# 写共享报告卷供 controller 侧 selfcheck 报告消费（controller 无 drill 挂载、无 API 凭据）。
+if [ "$JOB" = "selfcheck" ] && [ -f "$SCRIPT_DIR/coverage-signal.sh" ]; then
+  echo "=== [pre-hook] 采集覆盖矩阵信号（评审流/演练，不在 21 项内）==="
+  bash "$SCRIPT_DIR/coverage-signal.sh" || echo "⚠ [pre-hook] 覆盖矩阵采集异常（报告将显示 unknown）"
+fi
 CJ=/tmp/jt.cookie; rm -f "$CJ"
 CRUMB_JSON="$(curl -sS --noproxy '*' -c "$CJ" -u "$U:$P" "$JURL/crumbIssuer/api/json")"
 CRUMB="$(printf '%s' "$CRUMB_JSON" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("crumb",""))' 2>/dev/null)"
@@ -19,9 +39,28 @@ CRUMB="$(printf '%s' "$CRUMB_JSON" | python3 -c 'import sys,json;print(json.load
 api() { curl -sgS --noproxy '*' -u "$U:$P" "$1"; }
 # 记录触发前最大 build number
 before="$(api "$JURL/job/$JOB/api/json?tree=lastBuild[number]" | python3 -c 'import sys,json;d=json.load(sys.stdin);print((d.get("lastBuild") or {}).get("number",0))' 2>/dev/null || echo 0)"
-turl="$JURL/job/$JOB/build"; [ -n "$QUERY" ] && turl="$JURL/job/$JOB/buildWithParameters?$QUERY"
+# m3.0.6 T3（E3）：verify-all 实跑暴露的真实 bug——参数化 Job（如 verify-dnsmasq 有 SERVICE 参数）
+#   必须走 buildWithParameters，无参数 Job 走 build；走错端点 → 400。这里探测参数定义选端点，
+#   并对 400 做一次端点回退，兼容两类 Job（此前 M3.0.5 只做桩测试，未真跑，故未暴露）。
+has_params="$(api "$JURL/job/$JOB/api/json?tree=property[parameterDefinitions[name]]" \
+  | python3 -c 'import sys,json
+try:
+    d=json.load(sys.stdin)
+    print("1" if any(p.get("parameterDefinitions") for p in d.get("property",[])) else "0")
+except Exception:
+    print("0")' 2>/dev/null)"
+if [ "$has_params" = "1" ]; then
+  turl="$JURL/job/$JOB/buildWithParameters"; [ -n "$QUERY" ] && turl="$turl?$QUERY"
+else
+  turl="$JURL/job/$JOB/build"; [ -n "$QUERY" ] && turl="$JURL/job/$JOB/buildWithParameters?$QUERY"
+fi
 code="$(curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' -b "$CJ" -u "$U:$P" -X POST -H "Jenkins-Crumb: $CRUMB" "$turl")"
-echo "trigger=$code (before=$before)"
+# 端点选错（400）时回退到另一端点一次
+if [ "$code" = "400" ]; then
+  fallback="$JURL/job/$JOB/build"; [ "$has_params" = "1" ] && fallback="$JURL/job/$JOB/buildWithParameters"
+  code="$(curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' -b "$CJ" -u "$U:$P" -X POST -H "Jenkins-Crumb: $CRUMB" "$fallback")"
+fi
+echo "trigger=$code (before=$before, params=$has_params)"
 [[ "$code" == 201 || "$code" == 302 ]] || exit 3
 n=""
 for i in $(seq 1 45); do

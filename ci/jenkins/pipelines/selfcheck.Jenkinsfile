@@ -10,6 +10,13 @@ def checks = []
 def selected = []
 def results = []
 def overall = 'n/a'
+// m3.0.6 T1（E1）：自检前备份补跑结果（由宿主 jenkins-trigger.sh pre-hook 写信号文件）。
+// 字段值：SKIP(age=Xh) / OK(age=Xh) / FAIL(rc=N) / unknown（未走钩子，如 UI 直接触发）。
+def backupAuto = 'unknown'
+def backupAutoDetail = ''
+// m3.0.6 T2（E2）：覆盖矩阵三项摘要，供报告顶部展示"21 项之外还有评审流/演练"。
+def covReview = 'unknown'
+def covDrill = 'unknown'
 
 pipeline {
     agent none
@@ -75,7 +82,33 @@ pipeline {
                     def nFail = results.count{it.result in ['FAIL','UNKNOWN','ABORTED']}
                     def nSkip = results.count{it.result == 'SKIPPED'}
                     overall = (nFail > 0) ? 'FAIL' : (nSkip > 0 ? 'PARTIAL' : 'PASS')
-                    echo "总判=${overall} FAIL=${nFail} SKIPPED=${nSkip}"
+                        // m3.0.6 T1/T2：读宿主 pre-hook 写的纯文本信号（controller 无 jq/python3，直接 cat+split）。
+                        // 信号由宿主写在共享报告卷（宿主真实路径 != controller /reports/selfcheck，但同卷），
+                        // 格式为单行 a|b|c|d。FAIL 拉红总判；覆盖矩阵为信息项不判红。
+                        node('built-in') {
+                        def line = sh(script: 'cat /reports/selfcheck/.auto_backup.signal 2>/dev/null || true', returnStdout: true).trim()
+                        if (line) {
+                            def f = line.split('\\|', -1)
+                            def st = f.length > 0 ? f[0] : ''
+                            def age = f.length > 1 ? f[1] : '0'
+                            def rc = f.length > 2 ? f[2] : '0'
+                            backupAutoDetail = f.length > 3 ? f[3] : ''
+                            if (st == 'SKIP') backupAuto = "SKIP(age=${age}h)"
+                            else if (st == 'OK') backupAuto = "OK(age=${age}h)"
+                            else if (st == 'FAIL') { backupAuto = "FAIL(rc=${rc})"; overall = 'FAIL' }
+                            echo "备份补跑信号: status=${st} age=${age}h rc=${rc} → backup_auto=${backupAuto}"
+                        } else {
+                            echo "备份补跑信号缺失（未走 pre-hook / UI 直接触发）：backup_auto=unknown（不判红）"
+                        }
+                        def cline = sh(script: 'cat /reports/selfcheck/.coverage.signal 2>/dev/null || true', returnStdout: true).trim()
+                        if (cline) {
+                            def cf = cline.split('\\|', -1)
+                            covReview = cf.length > 0 && cf[0] ? cf[0] : 'unknown'
+                            covDrill = cf.length > 1 && cf[1] ? cf[1] : 'unknown'
+                        }
+                        echo "覆盖矩阵信号: review_flow=${covReview} restore_drill=${covDrill}"
+                    }
+                    echo "总判=${overall} FAIL=${nFail} SKIPPED=${nSkip} backup_auto=${backupAuto}"
                 }
             }
         }
@@ -120,7 +153,7 @@ pipeline {
                         if (jver == 'unknown') { echo "⚠ 报告 jenkinsVersion=unknown：版本文件与 war MANIFEST 均不可读" }
                         def now = sh(script: "date '+%Y-%m-%d %H:%M:%S %z'", returnStdout: true).trim()
                         // m3.0.5 T2（D1）：报告时效真源——generated_at 为 UTC ISO8601，
-                        // generator 标注产出者。HTML 用内联 JS 按浏览器当前时间算 age，>24h 标红。
+                        // generator 标注产出者。HTML 用内联 JS 按浏览器当前时间算 age，>6h 标红（m3.0.6 T5 阈值从 24h 收紧到 6h）。
                         def generatedAt = sh(script: "date -u '+%Y-%m-%dT%H:%M:%SZ'", returnStdout: true).trim()
                         def generator = 'selfcheck#' + env.BUILD_NUMBER
                         echo "报告时效: generated_at=${generatedAt} generator=${generator}"
@@ -157,8 +190,8 @@ pipeline {
                         ''', returnStdout: true).trim()
                         if (!mechanism) mechanism = 'unknown'
                         echo "报告 mechanism 来源独立化：mechanism=${mechanism}"
-                        def json = buildJson(env.BUILD_NUMBER, now, generatedAt, generator, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
-                        def html = renderHtml(env.BUILD_NUMBER, now, generatedAt, generator, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
+                        def json = buildJson(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
+                        def html = renderHtml(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
                         def reportDir = '/reports/selfcheck'
                         def base = "${reportDir}/selfcheck-${env.BUILD_NUMBER}"
                         writeFile file: "${base}.json", text: json
@@ -182,7 +215,7 @@ pipeline {
 }
 
 // 手工 JSON 序列化（沙箱无 groovy.json.JsonOutput）：字符串转义 + 拼接。
-def buildJson(build, now, generatedAt, generator, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
+def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
     def esc = { s -> (s ?: '').toString()
         .replace('\\', '\\\\').replace('"', '\\"')
         .replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') }
@@ -196,6 +229,8 @@ def buildJson(build, now, generatedAt, generator, overall, commit, deployedHead,
     // m3.0.5 T2（D1）：generated_at（UTC ISO8601）+ generator 报告时效真源。
     return '{' + '"build":"' + esc(build) + '","time":"' + esc(now) +
         '","generated_at":"' + esc(generatedAt) + '","generator":"' + esc(generator) +
+        '","backup_auto":"' + esc(backupAuto) + '","backup_auto_detail":"' + esc(backupAutoDetail) +
+        '","coverage_review_flow":"' + esc(covReview) + '","coverage_restore_drill":"' + esc(covDrill) +
         '","overall":"' + esc(overall) +
         '","result":"' + esc(overall) +
         '","commit":"' + esc(commit) + '","deployedHead":"' + esc(deployedHead) +
@@ -208,7 +243,7 @@ def buildJson(build, now, generatedAt, generator, overall, commit, deployedHead,
 }
 
 // 自包含 HTML：内联 CSS、无外链、无 JS；表格 + 状态色块 + 总判 + 环境快照 + 未覆盖提示。
-def renderHtml(build, now, generatedAt, generator, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
+def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
     def esc = { s -> (s ?: '').toString().replace('&','&amp;').replace('<','&lt;').replace('>','&gt;').replace('"','&quot;') }
     def color = overall=='PASS' ? '#2e7d32' : (overall=='FAIL' ? '#c62828' : '#ef6c00')
     def sb = ''
@@ -224,20 +259,32 @@ def renderHtml(build, now, generatedAt, generator, overall, commit, deployedHead
     sb = sb + '.fresh{padding:.6rem .8rem;border-radius:6px;background:#e8f5e9;border-left:4px solid #2e7d32;margin:.8rem 0}'
     sb = sb + '.fresh.stale{background:#ffebee;border-left-color:#c62828;color:#c62828;font-weight:700}</style></head><body>'
     sb = sb + '<h1>OrgFlow 自检报告 <span class="meta">#' + build + '</span></h1>'
-    // 时效块：data-generated-at 为 UTC ISO8601 真源；无值=旧版本报告；JS 前端算 age，>24h 标红。
+    // 时效块：data-generated-at 为 UTC ISO8601 真源；无值=旧版本报告；JS 前端算 age，>6h 标红。
     sb = sb + '<div class="fresh" id="freshness" data-generated-at="' + esc(generatedAt) + '">'
     sb = sb + '<span id="fresh-text">生成时间（UTC）：' + (generatedAt ? esc(generatedAt) : '未知（旧版本报告）') +
         '　' + (generator ? '来源：' + esc(generator) : '') + '</span></div>'
     sb = sb + '<p>生成时间（本地）：' + esc(now) + '　总判：<span class="verdict">' + overall + '</span></p>'
-    // 内联 JS：浏览器加载时按当前时间计算 age，动态显示"距现在 X 小时"，>24h 整块标红。
+    // 内联 JS：浏览器加载时按当前时间计算 age，动态显示"距现在 X 小时"，>6h 整块标红。
     sb = sb + '<script>(function(){var el=document.getElementById("freshness");if(!el)return;' +
         'var g=el.getAttribute("data-generated-at");var t=document.getElementById("fresh-text");' +
         'if(!g){t.textContent="生成时间：未知（旧版本报告）——无 generated_at，请重跑 selfcheck";el.classList.add("stale");return;}' +
         'var ms=Date.parse(g);if(isNaN(ms)){t.textContent="生成时间：无法解析（" + g + "），请重跑 selfcheck";el.classList.add("stale");return;}' +
         'var h=Math.max(0,Math.floor((Date.now()-ms)/3600000));' +
         'var base="生成时间（UTC）：" + g + "（距现在 " + h + " 小时）";' +
-        'if(h>24){t.textContent=base + "　✗ 数据已过期，请重跑 selfcheck";el.classList.add("stale");}' +
+        'if(h>6){t.textContent=base + "　✗ 超过 6 小时视为过期，请重跑 selfcheck";el.classList.add("stale");}' +
         'else{t.textContent=base + "　✓ 数据新鲜";}})();</script>'
+    // m3.0.6 T1（E1）：自检前备份补跑结果行。FAIL 标红，其余绿色/中性。
+    def baColor = (backupAuto?.startsWith('FAIL')) ? '#c62828' : ((backupAuto == 'unknown') ? '#556' : '#2e7d32')
+    sb = sb + '<p class="meta">自检前备份补跑（backup_auto）：<span style="color:' + baColor + ';font-weight:700">' + esc(backupAuto) +
+        '</span>' + (backupAutoDetail ? '　<span class="ev">' + esc(backupAutoDetail) + '</span>' : '') + '</p>'
+    // m3.0.6 T2（E2）：覆盖矩阵（固定三行）+ 边界声明。信息项，不参与总判。
+    sb = sb + '<h2 style="font-size:1.05rem;margin-top:1.2rem">覆盖矩阵</h2>'
+    sb = sb + '<table><thead><tr><th>范围</th><th>是否纳入本轮总判</th><th>最近一次</th></tr></thead><tbody>'
+    sb = sb + '<tr><td>自检 21 项</td><td class="ok">已覆盖</td><td>本轮生成时间 ' + esc(generatedAt) + '</td></tr>'
+    sb = sb + '<tr><td>评审流（feat-review-flow）</td><td class="skip">未纳入（heavy）</td><td class="ev">' + esc(covReview) + '</td></tr>'
+    sb = sb + '<tr><td>隔离演练（verify-restore-drill）</td><td class="skip">未纳入</td><td class="ev">' + esc(covDrill) + '</td></tr>'
+    sb = sb + '</tbody></table>'
+    sb = sb + '<p class="note" style="color:#ef6c00">说明：总判 PASS 仅代表 21 项，不含评审流与隔离演练；后两项请查上表"最近一次"或单独触发。</p>'
     // m3.0.1 T4：报告顶部工作区实际头 / 报告 commit；m3.0.2 T6：顶部显示 commit/tag/consistent 三行真同源。
     def consColor = (consistent=='YES') ? '#2e7d32' : '#c62828'
     sb = sb + '<p class="meta">report_commit（报告采集头）：<span class="ev">' + esc(commit) + '</span></p>'

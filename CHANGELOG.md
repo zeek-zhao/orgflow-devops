@@ -2,6 +2,17 @@
 
 本文件记录 orgflow-devops（M0 最小 DevOps 底座 + M1 Jenkins）的版本变更。格式遵循「保持一个版本一段、新增在上」的轻量约定。
 
+## [m3.0.6-backup-coverage] — 2026-11-29（备份别断供 + 报告别虚绿）
+
+> 基线 `m3.0.5-report-freshness`（tag 指 `2c568a9`），分支 `feat/m2-gerrit-cgit-harbor`，**不合并 main**，旧 tag 不移动。依据《OrgFlow M3.0.6 施工提示词：备份别断供、报告别虚绿》。逐条实测见 `docs/records/执行日志/2026-11-29.md` 的 M3.0.6 小节。硬约束同前：无告警外发/监控/多环境/任何定时器/常驻守护/自动调度。
+>
+> - **T1 备份随自检触发（E1）**：新增宿主侧 `scripts/auto-backup-check.sh`——`jenkins-trigger.sh` 触发 selfcheck 前读 `/data/backups/latest` 年龄，≤20h 打印 `SKIP(age=Xh)`，>20h/缺失则前台单次跑 `backup-run.sh`（**非定时器**，仍是手动驱动），结果以纯文本信号写共享报告卷；selfcheck 报告增 `backup_auto` 字段，`FAIL(rc=N)` 拉红总判。反证：正常 SKIP(age=9h)、造旧+`BACKUP_FAKE_NOW` 成功补跑（latest 更新/status 同源）、`BACKUP_TAR_ALWAYS_FAIL=1` → FAIL(rc=1) 且 status 失败态落盘。
+> - **T2 报告加覆盖矩阵（E2）**：报告顶部固定三行——自检 21 项（已覆盖/本轮时间）、评审流（未纳入/最近结果+时间，Jenkins API 取，取不到 unknown）、隔离演练（未纳入/最近 `drill.result` result/finished_at/mode），并明确"总判 PASS 仅代表 21 项，不含评审流与演练"。数据由宿主 `scripts/coverage-signal.sh` 采集写信号，`verify-status-page` 增 `report-coverage` 断言三标签+边界文案。反证：删 drill.result 矩阵显示 unknown 不判红，删覆盖矩阵块 Job 红。
+> - **T3 verify-all 实跑留证（E3）**：`HEAVY=1 bash scripts/verify-all.sh` 真跑 22 项，输出存 `artifacts/verify-all/<ts>.log`。**首跑暴露真实 bug**：参数化 Job（verify-dnsmasq 有 SERVICE 参数）用 `/build` 空参数端点返回 400→FAIL；修复 `jenkins-trigger.sh` 探测参数定义选端点 + 400 回退。修复后重跑 21 项 SUCCESS，唯一 verify-status-page 红因 HEAD 无 tag（打 tag 后转绿）。
+> - **T4 302 自跳窗口排查（E5）**：采集 journalctl/tailscaled、funnel status、caddy 日志；窗口内 caddy 无 302 记录、journal 不可用、funnel 三端口正常。按文档执行 funnel reset + 重发三端口 + 30min 每 2s 采样确认 0 次自跳 302，结论见执行日志。
+> - **T5 新鲜度阈值（E4）**：报告 JS 过期阈值 24h→6h，文案改"超过 6 小时视为过期，请重跑 selfcheck"，`verify-status-page` 同步断言。反证：7h 前标红、2h 前新鲜、无值=旧版本报告。
+> - **T6 收尾**：CHANGELOG/自检框架（AUTO_BACKUP+覆盖矩阵+6h）/备份与恢复（触发三条：启动补跑/自检补跑/手动）更新；check/test 全绿；tag `m3.0.6-backup-coverage` + ls-remote 核验。
+
 ## [m3.0.5-report-freshness] — 2026-11-29（报告时效性 + 演练健壮性 + 部署后必验）
 
 > 基线 `m3.0.4-backup-status`（tag 指 `3450579`），分支 `feat/m2-gerrit-cgit-harbor`，**不合并 main**，旧 tag 不移动。依据《OrgFlow M3.0.5 施工提示词：报告时效性 + 演练健壮性 + 部署后必验》。逐条实测见 `docs/records/执行日志/2026-11-29.md` 的 M3.0.5 小节。本轮先补部署与验证（T1），再修五处缺陷（D1–D5）。硬约束同前：无告警外发/监控/多环境/任何定时器/自动调度。
