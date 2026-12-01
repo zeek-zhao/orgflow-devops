@@ -2,6 +2,16 @@
 
 本文件记录 orgflow-devops（M0 最小 DevOps 底座 + M1 Jenkins）的版本变更。格式遵循「保持一个版本一段、新增在上」的轻量约定。
 
+## [m3.0.8-host-guard] — 2026-12-01（恢复后必验、底盘必检、同源必可审计）
+
+> 基线 `a033a94`（含 m3.0.7-signal-trust，tag 实际指向 `477f781`），分支 `feat/m2-gerrit-cgit-harbor`，**不合并 main**，旧 tag 不移动。依据《OrgFlow M3.0.8 施工提示词：恢复后必验、底盘必检、同源必可审计》。逐条实测见 `docs/records/执行日志/2026-12-01.md`。硬约束同前：无告警外发/监控/多环境/任何定时器/常驻守护/自动调度。
+>
+> - **T1 恢复后必验（G1）**：新增 `make selfcheck` target（走 `jenkins-trigger.sh` pre-hook）；恢复后跑完整 selfcheck + `verify-all HEAVY=1`（22 项）；`docs/运维/备份与恢复.md` 与恢复 SOP 增"环境重启/服务恢复后必须跑 selfcheck + verify-all 并贴原始输出"。
+> - **T2 宿主底盘检查（G2）**：新增 `scripts/check-host-storage.sh`（宿主执行，断言 Docker Root Dir==`/ags/workbuddy-data/docker-main`、分区空闲≥10%、tailscaled 进程+节点 online+Funnel 三端口回源；落回小分区给哨兵重启指引），写 `.internal/.host_storage.signal`；新增 Job `verify-host-storage`（agent 只读信号判定，POSIX sh 兼容）；登记 `checks.tsv`（自检 21→22 项，报告 total=22）；`up.sh` 起栈前置同一检查，失败拒绝并给指引。两条反证：期望值改 `/var/lib/docker`、`DF_MOCK` 低水位 → 信号 FAIL → Job FAILURE。
+> - **T3 同源必须可审计（G3）**：新增 `scripts/check-remote-audit.sh`——`git ls-remote origin` 取远端提交 + `git cat-file -e` 确认对象可达 + 比对本地 HEAD tree 与远端 tree（API 重建导致 SHA 不同，但 tree 一致即可外部审计），写 `.internal/.remote_audit.signal`；`selfcheck` 读信号，audited=NO/缺信号 → `consistent=NO` + 页面红字"部署提交未推送，报告不可外部审计"；`up.sh` 起栈前置 audited=NO 拒绝部署。反证：本地造未推送提交 → tree 不等 → consistent=NO + up.sh 拒绝。
+> - **T4 覆盖矩阵按行时间（G4）**：`coverage-signal.sh` 信号增 `review_ts`/`drill_ts`；报告覆盖矩阵评审流/演练两行各自渲染采集时间与"Xh前"，不再共用 `collected_at`（保留为整体摘要）；JSON 增 `coverage_review_ts/coverage_drill_ts`。反证：两行时间不同（评审流 06:47Z、演练 19:23Z）。
+> - **T5 收尾**：自检框架/备份与恢复/CHANGELOG/执行日志更新；`make check`/`make test` 全绿；selfcheck 22 项 + verify-all 22 项；annotated tag `m3.0.8-host-guard`，确认 tag 指向的 commit 已推送远端，git ls-remote 核验。
+
 ## [m3.0.7-signal-trust] — 2026-11-29（信号别过期、别外泄）
 
 > 基线 `m3.0.6-backup-coverage`（tag 指 `924993e`），分支 `feat/m2-gerrit-cgit-harbor`，**不合并 main**，旧 tag 不移动。依据《OrgFlow M3.0.7 施工提示词：信号别过期、别外泄》。逐条实测见 `docs/records/执行日志/2026-11-29.md` 的 M3.0.7 小节。硬约束同前：无告警外发/监控/多环境/任何定时器/常驻守护/自动调度。

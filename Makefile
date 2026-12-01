@@ -10,7 +10,7 @@ SERVICES := dnsmasq certs-init caddy ldap ldapadmin homepage router
         routes hosts ca ca-rotate record images-hash images-guard quota-guard \
         quota-install quota-cron-install quota-supervisor-install quota-runit-install \
         quota-logrotate-install quota-daemon-install quota-status quota-cleanup-nohup \
-        test-svc-% sync-context images-upstream e2e e2e-up e2e-down e2e-test
+        test-svc-% sync-context images-upstream e2e e2e-up e2e-down e2e-test selfcheck verify-all
 
 # ---------- 帮助 ----------
 help: ## 列出全部目标
@@ -56,6 +56,9 @@ smoke: ## Jenkins Job 冒烟（触发 verify-* → 等结果 → 下载 consoleT
 
 verify: ## 全量验收矩阵（AC-1~AC-15）
 	@bash scripts/verify.sh
+
+selfcheck: ## 触发自检编排（走 jenkins-trigger.sh pre-hook：备份补跑+信号采集；需 JENKINS_PASS）
+	@bash scripts/jenkins-trigger.sh selfcheck
 
 verify-all: ## 手动一键巡检：按 checks.tsv 串行触发全部子 Job（默认 21 项，排除 heavy），输出每项结果与汇总（不注册 cron）
 	@bash scripts/verify-all.sh

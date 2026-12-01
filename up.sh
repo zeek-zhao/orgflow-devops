@@ -172,6 +172,33 @@ if (( ! DRY )) && [[ "$TARGET" == "jenkins" && ( -z "${JENKINS_AGENT_SSH_KEY:-}"
   exit 2
 fi
 
+# M3.0.8 T2（G2）：起栈前置底盘检查——Docker Root Dir / 磁盘水位 / Tailscale。
+# 2026-12-01 故障中 dockerd 落回 9.8G 小分区，up.sh 只在 dnsmasq 报 "no space"，看不出根因。
+# 这里先在宿主跑同一套 check-host-storage.sh（只断言不写信号），失败即明确输出指引并中止。
+if (( ! DRY )) && [[ "$MODE" == "full" ]] && [ -f "$ROOT/scripts/check-host-storage.sh" ]; then
+  (( JSON )) || echo "[up] 起栈前置：宿主底盘检查（Docker Root Dir / 磁盘 / Tailscale）"
+  if ! CHECK_NO_SIGNAL=1 bash "$ROOT/scripts/check-host-storage.sh" >/dev/null 2>&1; then
+    echo "✗ data-root 落回 /var/lib/docker（小分区）或磁盘/Tailscale 底盘异常，拒绝起栈" >&2
+    echo "  按 docs/records/执行日志/2026-12-01.md 的哨兵路径重启 dockerd：" >&2
+    echo "    rm -f /var/run/cloudstudio/dockerd/.dockerd  # → supervisord 拉起并加载 daemon.json（data-root=/ags/workbuddy-data/docker-main）" >&2
+    echo "  或手动：CHECK_NO_SIGNAL=1 bash scripts/check-host-storage.sh 查看三条断言详情" >&2
+    exit 2
+  fi
+  (( JSON )) || echo "[up] 起栈前置：宿主底盘检查通过"
+fi
+
+# M3.0.8 T3（G3）：起栈前置同源可审计检查——本地 HEAD 内容必须与远端分支一致。
+if (( ! DRY )) && [[ "$MODE" == "full" ]] && [ -f "$ROOT/scripts/check-remote-audit.sh" ]; then
+  (( JSON )) || echo "[up] 起栈前置：同源可审计检查（本地 HEAD tree vs origin/<branch>）"
+  if ! CHECK_NO_SIGNAL=1 bash "$ROOT/scripts/check-remote-audit.sh" >/dev/null 2>&1; then
+    echo "✗ 部署提交未推送到 origin/<branch>，报告不可外部审计，拒绝起栈" >&2
+    echo "  请先 push 当前提交到 origin（git push / REST API 重建），再 make up" >&2
+    echo "  或手动：CHECK_NO_SIGNAL=1 bash scripts/check-remote-audit.sh 查看详情" >&2
+    exit 2
+  fi
+  (( JSON )) || echo "[up] 起栈前置：同源可审计检查通过"
+fi
+
 emit() {
   local svc="$1" phase="$2" img="$3" ms="$4" cid="$5" healthy="$6" note="${7:-}"
   if (( JSON )); then

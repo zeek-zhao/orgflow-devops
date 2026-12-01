@@ -13,6 +13,7 @@
 #   T3（F3）：报告卷宿主路径统一由 scripts/lib/reports-path.sh 解析，不再硬编码。
 #   T4（F4）：collected_at 为覆盖数据的最近采集时刻（评审流/演练结果时间较早者），
 #             selfcheck 报告据此在覆盖矩阵行显示采集时间，>24h 标"陈旧"（信息项，不判红）。
+#   m3.0.8 T4（G4）：信号增加 review_ts/drill_ts，报告按行渲染各自采集时间，不再共用 collected_at。
 #
 # 取不到（Jenkins API 不可达 / drill.result 缺失）时写 unknown，信息项不判红。
 # 用法: bash scripts/coverage-signal.sh [信号文件路径]
@@ -93,6 +94,6 @@ fi
 # 摘要内的 '|' 替换为 '/'，避免破坏管道分隔
 review="$(printf '%s' "$review" | tr '|' '/')"
 drill="$(printf '%s' "$drill" | tr '|' '/')"
-printf 'sig=1|run_id=%s|ts=%s|collected_at=%s|review=%s|drill=%s\n' \
-  "$RUN_ID" "$TS" "$collected_at" "$review" "$drill" > "$SIGNAL"
-echo "[coverage] 信号 run_id=$RUN_ID ts=$TS collected_at=$collected_at → $SIGNAL"
+printf 'sig=1|run_id=%s|ts=%s|collected_at=%s|review_ts=%s|drill_ts=%s|review=%s|drill=%s\n' \
+  "$RUN_ID" "$TS" "$collected_at" "${review_ts:-unknown}" "${drill_ts:-unknown}" "$review" "$drill" > "$SIGNAL"
+echo "[coverage] 信号 run_id=$RUN_ID ts=$TS collected_at=$collected_at review_ts=$review_ts drill_ts=$drill_ts → $SIGNAL"

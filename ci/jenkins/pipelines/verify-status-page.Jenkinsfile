@@ -77,7 +77,7 @@ pipeline {
         stage('report-coverage') {
             steps {
                 // m3.0.6 T2（E2）：HTML 必含"覆盖矩阵"块与三项标签（自检21项/评审流/隔离演练），
-                // 并明确"总判 PASS 仅代表 21 项"边界文案。缺任一 → FAILURE。
+                // 并明确"总判 PASS 仅代表 22 项"边界文案。缺任一 → FAILURE。
                 // 覆盖矩阵为信息项：drill.result 缺失时显示 unknown 不判红（本断言只校验结构标签存在）。
                 // m3.0.7 T4（F4）：HTML 必含"采集时间"列与 24h 陈旧说明文案。
                 sh '''
@@ -85,7 +85,7 @@ pipeline {
                     H=/opt/orgflow/reports/latest.html
                     rc=0
                     [ -f "$H" ] || { echo "✗ 缺 $H"; exit 1; }
-                    for kw in 覆盖矩阵 自检 21 项 feat-review-flow 隔离演练 verify-restore-drill "总判 PASS 仅代表 21 项" 采集时间; do
+                    for kw in 覆盖矩阵 自检 22 项 feat-review-flow 隔离演练 verify-restore-drill "总判 PASS 仅代表 22 项" 采集时间; do
                       if grep -qF "$kw" "$H"; then echo "[覆盖] ✓ 含 $kw"; else echo "✗ HTML 缺覆盖矩阵标签: $kw"; rc=1; fi
                     done
                     # m3.0.6 T5（E4）：时效文案须为 6h 阈值（旧版 24h/数据已过期 视为过期实现）。

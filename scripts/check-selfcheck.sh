@@ -209,10 +209,10 @@ if ! grep -q 'BACKUP_ROOT="$ROOT" BACKUP_VERIFY_NO_STATUS=1' scripts/backup-run.
   echo "✗ backup-run.sh 调 backup-verify 未透传 BACKUP_ROOT（m3.0.5 T5）" >&2; rc=1
 fi
 
-# m3.0.3 T2：自检恢复 21 项（data-drill 已移除）。
-# 口径：checks.tsv 数据行=22（含默认 EXCLUDE 的 feat-review-flow），selfcheck selected=21（报告 total）。
-if [[ "$n" -ne 22 ]]; then
-  echo "✗ checks.tsv 数据行=$n != 22（m3.0.3 T2 删 data-drill 后应为 22 行，报告 selected=21 项）" >&2; rc=1
+# 口径：checks.tsv 数据行=23（含默认 EXCLUDE 的 feat-review-flow），selfcheck selected=22（报告 total）。
+# m3.0.3 T2 删 data-drill 恢复基线 22 行；m3.0.8 T2 新增 guard-host-storage → 23 行/自检 22 项。
+if [[ "$n" -ne 23 ]]; then
+  echo "✗ checks.tsv 数据行=$n != 23（m3.0.8 T2 加 guard-host-storage 后应为 23 行，报告 selected=22 项）" >&2; rc=1
 fi
 # m3.0.6 T1（E1）：自检前备份补跑（宿主钩子 + 信号 + backup_auto 字段 + FAIL 拉红，非定时器）。
 if [ ! -f scripts/auto-backup-check.sh ] \
@@ -230,8 +230,8 @@ fi
 if [ ! -f scripts/coverage-signal.sh ] \
    || ! grep -q 'coverage-signal.sh' scripts/jenkins-trigger.sh \
    || ! grep -q '覆盖矩阵' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
-   || ! grep -q '总判 PASS 仅代表 21 项' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
-  echo "✗ 缺覆盖矩阵实现（coverage-signal.sh / HTML 三行 / 边界文案，m3.0.6 T2）" >&2; rc=1
+   || ! grep -q '总判 PASS 仅代表 22 项' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ 缺覆盖矩阵实现（coverage-signal.sh / HTML 三行 / 边界文案，m3.0.6 T2 / m3.0.8 22 项）" >&2; rc=1
 fi
 if ! grep -q 'report-coverage' ci/jenkins/pipelines/verify-status-page.Jenkinsfile \
    || ! grep -q '覆盖矩阵' ci/jenkins/pipelines/verify-status-page.Jenkinsfile; then
@@ -291,7 +291,57 @@ if ! grep -q 'collected_at' scripts/coverage-signal.sh \
   echo "✗ 缺采集时间/陈旧实现（collected_at + 采集时间列 + 24h 陈旧，m3.0.7 T4）" >&2; rc=1
 fi
 
+# m3.0.8 T2（G2）：宿主底盘检查（check-host-storage.sh + verify-host-storage Job + checks.tsv + up.sh 前置）。
+if [ ! -f scripts/check-host-storage.sh ] \
+   || ! grep -q 'DockerRootDir\|Docker Root Dir\|docker info' scripts/check-host-storage.sh \
+   || ! grep -q 'MIN_FREE_PCT\|df -P' scripts/check-host-storage.sh \
+   || ! grep -q 'tailscaled\|tailscale status' scripts/check-host-storage.sh \
+   || ! grep -q '哨兵路径\|.dockerd' scripts/check-host-storage.sh \
+   || ! grep -q 'host_storage.signal' scripts/check-host-storage.sh \
+   || ! grep -q 'check-host-storage.sh' scripts/jenkins-trigger.sh \
+   || ! grep -q 'check-host-storage.sh' up.sh; then
+  echo "✗ 缺宿主底盘检查实现（check-host-storage.sh + 三断言 + 哨兵指引 + 信号 + up.sh 前置，m3.0.8 T2）" >&2; rc=1
+fi
+if [ ! -f ci/jenkins/pipelines/verify-host-storage.Jenkinsfile ] \
+   || [ ! -f config/jenkins/jobs/verify-host-storage.groovy ] \
+   || ! grep -q 'host_storage.signal' ci/jenkins/pipelines/verify-host-storage.Jenkinsfile \
+   || ! grep -q 'status=PASS\|status.*PASS' ci/jenkins/pipelines/verify-host-storage.Jenkinsfile; then
+  echo "✗ 缺 verify-host-storage Job（Jenkinsfile/groovy + 信号判定，m3.0.8 T2）" >&2; rc=1
+fi
+awk -F'\t' 'NR>1 && ($1=="guard-host-storage"){f=1} END{exit f?0:1}' "$TSV" \
+  || { echo "✗ checks.tsv 缺 guard-host-storage 行（m3.0.8 T2，自检 22 项）" >&2; rc=1; }
+
+# m3.0.8 T3（G3）：同源可审计——check-remote-audit.sh 做 tree 比对，selfcheck 读信号判 consistent + 红字，up.sh 前置拒绝。
+if [ ! -f scripts/check-remote-audit.sh ] \
+   || ! grep -q 'ls-remote' scripts/check-remote-audit.sh \
+   || ! grep -q 'cat-file -e' scripts/check-remote-audit.sh \
+   || ! grep -q 'rev-parse HEAD^{tree}' scripts/check-remote-audit.sh \
+   || ! grep -q 'remote_audit.signal' scripts/check-remote-audit.sh \
+   || ! grep -q 'check-remote-audit.sh' scripts/jenkins-trigger.sh; then
+  echo "✗ 缺远端可审计实现（check-remote-audit.sh + tree 比对 + 信号 + pre-hook，m3.0.8 T3）" >&2; rc=1
+fi
+if ! grep -q 'remote_audit.signal' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q "am.audited != 'YES'" ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q '部署提交未推送' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q 'audit_hint' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ selfcheck 缺远端审计判定/未推送红字（m3.0.8 T3）" >&2; rc=1
+fi
+if ! grep -q 'check-remote-audit.sh' up.sh \
+   || ! grep -q '未推送\|先 push\|拒绝' up.sh; then
+  echo "✗ up.sh 缺 HEAD 已推送前置/拒绝提示（m3.0.8 T3）" >&2; rc=1
+fi
+
+# m3.0.8 T4（G4）：覆盖矩阵按行时间——review_ts/drill_ts 信号 + 报告两行各自渲染。
+if ! grep -q 'review_ts' scripts/coverage-signal.sh \
+   || ! grep -q 'drill_ts' scripts/coverage-signal.sh \
+   || ! grep -q 'review_ts' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q 'drill_ts' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q 'coverage_review_ts' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q 'coverage_drill_ts' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ 缺覆盖矩阵按行时间（review_ts/drill_ts 信号+报告字段，m3.0.8 T4）" >&2; rc=1
+fi
+
 if [[ $rc -eq 0 ]]; then
-  echo "✓ 自检清单门禁：${n} 项（表头/列/id 唯一/target 存在/verify-* 全覆盖/result+overall+mechanism+alive+instances/backup 断言字段；无 data-drill、无长定时 cron；m3.0.6 backup_auto/覆盖矩阵/6h 阈值；m3.0.7 信号身份时效/隐藏/路径解析/采集时间）"
+  echo "✓ 自检清单门禁：${n} 项（表头/列/id 唯一/target 存在/verify-* 全覆盖/result+overall+mechanism+alive+instances/backup 断言字段；无 data-drill、无长定时 cron；m3.0.6 backup_auto/覆盖矩阵/6h 阈值；m3.0.7 信号身份时效/隐藏/路径解析/采集时间；m3.0.8 底盘检查/同源可审计/矩阵按行时间）"
 fi
 exit $rc

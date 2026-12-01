@@ -38,6 +38,24 @@ if [ "$JOB" = "selfcheck" ] && [ -f "$SCRIPT_DIR/coverage-signal.sh" ]; then
   echo "=== [pre-hook] 采集覆盖矩阵信号（评审流/演练，不在 21 项内）==="
   bash "$SCRIPT_DIR/coverage-signal.sh" || echo "⚠ [pre-hook] 覆盖矩阵采集异常（报告将显示 unknown）"
 fi
+# M3.0.8 T2（G2）：宿主底盘信号（Docker Root Dir / 磁盘 / Tailscale）。宿主脚本在宿主执行
+# （Jenkins 容器无 docker/tailscale CLI 与 docker.sock），写共享卷供 verify-host-storage Job 消费。
+# selfcheck（含 guard-host-storage 行）与直接触发 verify-host-storage 时都刷新；HOST_STORAGE=false 可关。
+if [ -f "$SCRIPT_DIR/check-host-storage.sh" ] \
+   && { [ "$JOB" = "selfcheck" ] || [ "$JOB" = "verify-host-storage" ]; } \
+   && [ "${HOST_STORAGE:-true}" != "false" ]; then
+  echo "=== [pre-hook] 宿主底盘检查（Docker Root Dir / 磁盘 / Tailscale，非定时器）==="
+  bash "$SCRIPT_DIR/check-host-storage.sh" || echo "⚠ [pre-hook] 宿主底盘检查 FAIL（verify-host-storage 将判红并给指引）"
+fi
+
+# M3.0.8 T3（G3）：同源可审计信号（本地 HEAD tree 与远端分支 tree 比对）。
+# selfcheck 读它决定 consistent：audited=NO → consistent=NO + 页面红字"部署提交未推送，报告不可外部审计"。
+# REMOTE_AUDIT=false 可显式关闭（反证/桩测场景）。
+if [ "$JOB" = "selfcheck" ] && [ -f "$SCRIPT_DIR/check-remote-audit.sh" ] \
+   && [ "${REMOTE_AUDIT:-true}" != "false" ]; then
+  echo "=== [pre-hook] 同源可审计检查（本地 HEAD tree vs 远端分支 tree）==="
+  bash "$SCRIPT_DIR/check-remote-audit.sh" || echo "⚠ [pre-hook] 远端审计 FAIL（consistent 将判 NO + 红字）"
+fi
 CJ=/tmp/jt.cookie; rm -f "$CJ"
 CRUMB_JSON="$(curl -sS --noproxy '*' -c "$CJ" -u "$U:$P" "$JURL/crumbIssuer/api/json")"
 CRUMB="$(printf '%s' "$CRUMB_JSON" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("crumb",""))' 2>/dev/null)"

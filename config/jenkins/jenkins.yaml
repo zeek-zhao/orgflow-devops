@@ -159,6 +159,8 @@ jobs:
   - file: /var/jenkins_home/casc/jobs/verify-backup.groovy
   # M3.0.1 T3：隔离恢复演练结果校验 Job
   - file: /var/jenkins_home/casc/jobs/verify-restore-drill.groovy
+  # M3.0.8 T2：宿主底盘检查 Job（Docker Root Dir / 磁盘 / Tailscale）
+  - file: /var/jenkins_home/casc/jobs/verify-host-storage.groovy
   - file: /var/jenkins_home/casc/jobs/selfcheck.groovy
 
 # M1 T7：全局默认深色主题；禁止用户改（JCasC 是唯一真源，UI 点的不算）。

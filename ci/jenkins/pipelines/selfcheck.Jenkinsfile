@@ -23,6 +23,9 @@ def covDrill = 'unknown'
 def covCollectedAt = 'unknown'
 def covAgeH = ''
 def covStale = 'NO'
+// m3.0.8 T4（G4）：评审流/演练各自的采集时间，覆盖矩阵按行渲染，不再共用 collected_at。
+def covReviewTs = 'unknown'
+def covDrillTs = 'unknown'
 // m3.0.7 T1（F1）：信号提示行——STALE/unknown 时在页面显式写"未走 pre-hook，请用 make selfcheck / verify-all 触发"。
 def signalHint = ''
 
@@ -161,12 +164,16 @@ pipeline {
                                 covReview = 'unknown(信号过期)'
                                 covDrill = 'unknown(信号过期)'
                                 covCollectedAt = 'unknown'
+                                covReviewTs = 'unknown'; covDrillTs = 'unknown'
                                 if (!signalHint) signalHint = '未走 pre-hook，请用 make selfcheck / verify-all 触发'
                                 echo "覆盖矩阵信号 STALE（不判红）: ${why}"
                             } else {
                                 covReview = m.review ?: 'unknown'
                                 covDrill = m.drill ?: 'unknown'
                                 covCollectedAt = m.collected_at ?: 'unknown'
+                                // m3.0.8 T4（G4）：按行各自的采集时间（旧信号无这两字段 → unknown，不判红）。
+                                covReviewTs = m.review_ts ?: 'unknown'
+                                covDrillTs = m.drill_ts ?: 'unknown'
                                 // T4：算采集年龄（小时）；>24h 标陈旧（信息项，不判红）。
                                 def ce = tsEpoch(covCollectedAt)
                                 if (ce != null) {
@@ -177,7 +184,7 @@ pipeline {
                                     covAgeH = 'unknown'
                                     covStale = 'YES'  // 采集时间不可解析，按陈旧显示（不判红）
                                 }
-                                echo "覆盖矩阵信号可信: review=${covReview} drill=${covDrill} collected_at=${covCollectedAt} age=${covAgeH}h stale=${covStale}"
+                                echo "覆盖矩阵信号可信: review=${covReview} drill=${covDrill} collected_at=${covCollectedAt} review_ts=${covReviewTs} drill_ts=${covDrillTs} age=${covAgeH}h stale=${covStale}"
                             }
                         } else {
                             if (!signalHint) signalHint = '未走 pre-hook，请用 make selfcheck / verify-all 触发'
@@ -214,7 +221,26 @@ pipeline {
                         }
                         // consistent = commit == tagCommit && tagCommit != 'unknown'（真同源：旧 checkout 无匹配 tag → NO）。
                         def consistent = (commit == tagCommit && tagCommit != 'unknown') ? 'YES' : 'NO'
-                        echo "报告同源: report_commit=${commit} deployed_head=${deployedHead} deploy_tag=${deployTag} tag_commit=${tagCommit} consistent=${consistent}"
+                        // m3.0.8 T3（G3）：远端可审计——读宿主 check-remote-audit.sh 信号，
+                        // 本地 HEAD tree 与远端分支 tree 不一致（有未推送提交）→ consistent=NO + 页面红字。
+                        def auditHint = ''
+                        def aline = sh(script: 'cat /reports/selfcheck/.internal/.remote_audit.signal 2>/dev/null || true', returnStdout: true).trim()
+                        if (aline) {
+                            def am = [:]
+                            aline.split('\\|').each { kv ->
+                                def i = kv.indexOf('=')
+                                if (i > 0) am[kv.substring(0, i)] = kv.substring(i + 1)
+                            }
+                            echo "远端审计信号: audited=${am.audited} local_tree=${am.local_tree} remote_tree=${am.remote_tree} remote_sha=${am.remote_sha}"
+                            if (am.audited != 'YES') {
+                                consistent = 'NO'
+                                auditHint = '部署提交未推送，报告不可外部审计：本地 HEAD 内容与远端分支不一致，请先把当前提交 push 到 origin 后重跑 selfcheck'
+                            }
+                        } else {
+                            consistent = 'NO'
+                            auditHint = '部署提交未推送，报告不可外部审计：缺远端审计信号，请用 make selfcheck / verify-all 触发'
+                        }
+                        echo "报告同源: report_commit=${commit} deployed_head=${deployedHead} deploy_tag=${deployTag} tag_commit=${tagCommit} consistent=${consistent} audit_hint=${auditHint}"
                         // 2) Jenkins 版本：jenkins.version → war MANIFEST Implementation-Version → unknown。
                         def jver = sh(script: '''
                             v="$(cat /var/jenkins_home/jenkins.version 2>/dev/null | tr -d '\\r\\n' || true)"
@@ -266,8 +292,8 @@ pipeline {
                         ''', returnStdout: true).trim()
                         if (!mechanism) mechanism = 'unknown'
                         echo "报告 mechanism 来源独立化：mechanism=${mechanism}"
-                        def json = buildJson(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
-                        def html = renderHtml(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
+                        def json = buildJson(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
+                        def html = renderHtml(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
                         def reportDir = '/reports/selfcheck'
                         def base = "${reportDir}/selfcheck-${env.BUILD_NUMBER}"
                         writeFile file: "${base}.json", text: json
@@ -291,7 +317,7 @@ pipeline {
 }
 
 // 手工 JSON 序列化（沙箱无 groovy.json.JsonOutput）：字符串转义 + 拼接。
-def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
+def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
     def esc = { s -> (s ?: '').toString()
         .replace('\\', '\\\\').replace('"', '\\"')
         .replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') }
@@ -308,12 +334,13 @@ def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, 
         '","backup_auto":"' + esc(backupAuto) + '","backup_auto_detail":"' + esc(backupAutoDetail) +
         '","coverage_review_flow":"' + esc(covReview) + '","coverage_restore_drill":"' + esc(covDrill) +
         '","coverage_collected_at":"' + esc(covCollectedAt) + '","coverage_age_h":"' + esc(covAgeH) +
-        '","coverage_stale":"' + esc(covStale) + '","signal_hint":"' + esc(signalHint) +
+        '","coverage_stale":"' + esc(covStale) + '","coverage_review_ts":"' + esc(covReviewTs) +
+        '","coverage_drill_ts":"' + esc(covDrillTs) + '","signal_hint":"' + esc(signalHint) +
         '","overall":"' + esc(overall) +
         '","result":"' + esc(overall) +
         '","commit":"' + esc(commit) + '","deployedHead":"' + esc(deployedHead) +
         '","deployTag":"' + esc(deployTag) + '","tagCommit":"' + esc(tagCommit) + '","consistent":"' + esc(consistent) +
-        '","jenkinsVersion":"' + esc(jver) + '","imageKeys":"' + esc(imageKeys) +
+        '","audit_hint":"' + esc(auditHint) + '","jenkinsVersion":"' + esc(jver) + '","imageKeys":"' + esc(imageKeys) +
         '","images":"' + esc(images) + '","heavyNote":"' + esc(heavyNote) + '","quotaWarnNote":"' + esc(quotaWarnNote) +
         '","mechanism":"' + esc(mechanism) + '"' +
         ',"fail":' + nFail + ',"skipped":' + nSkip + ',"warn":' + nWarn + ',"total":' + results.size() +
@@ -321,7 +348,7 @@ def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, 
 }
 
 // 自包含 HTML：内联 CSS、无外链、无 JS；表格 + 状态色块 + 总判 + 环境快照 + 未覆盖提示。
-def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, overall, commit, deployedHead, deployTag, tagCommit, consistent, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
+def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
     def esc = { s -> (s ?: '').toString().replace('&','&amp;').replace('<','&lt;').replace('>','&gt;').replace('"','&quot;') }
     def color = overall=='PASS' ? '#2e7d32' : (overall=='FAIL' ? '#c62828' : '#ef6c00')
     def sb = ''
@@ -359,23 +386,31 @@ def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail,
     if (signalHint) sb = sb + '<p class="note" style="color:#c62828;font-weight:700">⚠ ' + esc(signalHint) + '</p>'
     // m3.0.6 T2（E2）：覆盖矩阵（固定三行）+ 边界声明。信息项，不参与总判。
     // m3.0.7 T4（F4）：新增"采集时间"列；collected_at 距今>24h 显示"陈旧"（信息项，不判红）。
-    def staleMark = (covStale == 'YES') ? ' <span style="color:#c62828;font-weight:700">陈旧</span>' : ''
-    def covTimeCell = (covCollectedAt && covCollectedAt != 'unknown')
-        ? (esc(covCollectedAt) + '（' + esc(covAgeH) + 'h前）' + staleMark)
-        : '<span class="ev">unknown</span>'
+    def genSec = sh(script: "date -d '${generatedAt}' +%s 2>/dev/null || echo 0", returnStdout: true).trim().toLong()
+    def rowTime = { String ts ->
+        if (!ts || ts == 'unknown') return '<span class="ev">unknown</span>'
+        def e = sh(script: "date -d '${ts}' +%s 2>/dev/null || echo 0", returnStdout: true).trim().toLong()
+        if (e <= 0) return '<span class="ev">' + esc(ts) + '</span>'
+        def ah = (genSec > e) ? (genSec - e).intdiv(3600) : 0
+        def stale = ((genSec - e) > 86400L) ? ' <span style="color:#c62828;font-weight:700">陈旧</span>' : ''
+        return esc(ts) + '（' + ah + 'h前）' + stale
+    }
+    def covReviewCell = rowTime(covReviewTs)
+    def covDrillCell = rowTime(covDrillTs)
     sb = sb + '<h2 style="font-size:1.05rem;margin-top:1.2rem">覆盖矩阵</h2>'
     sb = sb + '<table><thead><tr><th>范围</th><th>是否纳入本轮总判</th><th>最近一次</th><th>采集时间</th></tr></thead><tbody>'
-    sb = sb + '<tr><td>自检 21 项</td><td class="ok">已覆盖</td><td>本轮生成时间 ' + esc(generatedAt) + '</td><td>' + esc(generatedAt) + '</td></tr>'
-    sb = sb + '<tr><td>评审流（feat-review-flow）</td><td class="skip">未纳入（heavy）</td><td class="ev">' + esc(covReview) + '</td><td class="ev">' + covTimeCell + '</td></tr>'
-    sb = sb + '<tr><td>隔离演练（verify-restore-drill）</td><td class="skip">未纳入</td><td class="ev">' + esc(covDrill) + '</td><td class="ev">' + covTimeCell + '</td></tr>'
+    sb = sb + '<tr><td>自检 22 项</td><td class="ok">已覆盖</td><td>本轮生成时间 ' + esc(generatedAt) + '</td><td>' + esc(generatedAt) + '</td></tr>'
+    sb = sb + '<tr><td>评审流（feat-review-flow）</td><td class="skip">未纳入（heavy）</td><td class="ev">' + esc(covReview) + '</td><td class="ev">' + covReviewCell + '</td></tr>'
+    sb = sb + '<tr><td>隔离演练（verify-restore-drill）</td><td class="skip">未纳入</td><td class="ev">' + esc(covDrill) + '</td><td class="ev">' + covDrillCell + '</td></tr>'
     sb = sb + '</tbody></table>'
-    sb = sb + '<p class="note" style="color:#ef6c00">说明：总判 PASS 仅代表 21 项，不含评审流与隔离演练；后两项请查上表"最近一次/采集时间"或单独触发。采集时间超过 24 小时标注"陈旧"（仅信息提示，不判红）。</p>'
+    sb = sb + '<p class="note" style="color:#ef6c00">说明：总判 PASS 仅代表 22 项，不含评审流与隔离演练；后两项请查上表"最近一次/采集时间"或单独触发。采集时间超过 24 小时标注"陈旧"（仅信息提示，不判红）。</p>'
     // m3.0.1 T4：报告顶部工作区实际头 / 报告 commit；m3.0.2 T6：顶部显示 commit/tag/consistent 三行真同源。
     def consColor = (consistent=='YES') ? '#2e7d32' : '#c62828'
     sb = sb + '<p class="meta">report_commit（报告采集头）：<span class="ev">' + esc(commit) + '</span></p>'
     sb = sb + '<p class="meta">deploy_tag（tag 指向 SHA）：' + esc(deployTag) + '　<span class="ev">' + esc(tagCommit) + '</span></p>'
     sb = sb + '<p class="meta">deployed_head（工作区实际头）：<span class="ev">' + esc(deployedHead) +
         '</span>　同源（commit==tagCommit）：<span style="color:' + consColor + ';font-weight:700">' + esc(consistent) + '</span></p>'
+    if (auditHint) sb = sb + '<p class="note" style="color:#c62828;font-weight:700">⚠ ' + esc(auditHint) + '</p>'
     if (heavyNote) sb = sb + '<p class="note" style="color:#ef6c00">⚠ ' + esc(heavyNote) + '</p>'
     // m2.5.1 P2-2：配额证据过期告警（WARN 不判 FAIL），顶部显式提示构建将被拦。
     if (quotaWarnNote) sb = sb + '<p class="note" style="color:#ef6c00">⚠ ' + esc(quotaWarnNote) + '</p>'
