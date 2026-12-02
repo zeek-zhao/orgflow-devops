@@ -187,6 +187,47 @@ if (( ! DRY )) && [[ "$MODE" == "full" ]] && [ -f "$ROOT/scripts/check-host-stor
   (( JSON )) || echo "[up] 起栈前置：宿主底盘检查通过"
 fi
 
+# M3.0.10 T2（H3/H4）：部署 tag 归一——以远端 tag 为唯一真源，消除本地误指的脏 tag。
+# 发布顺序固定：commit → push origin <branch> → fetch --tags --force → 在远端 sha 打 tag → push tag → up.sh。
+# 本函数只做归一（本地 deref != 远端 deref 时以远端为准重建本地 tag），并打印调整前后值；不推 tag。
+normalize_deploy_tag() {
+  local tag="${DEPLOY_TAG:-m3.0-closure}" branch remote_deref local_deref rc=0
+  branch="$(git -C "$ROOT" branch --show-current 2>/dev/null || echo '')"
+  if [[ -z "$branch" ]]; then
+    (( JSON )) || echo "[up] tag 归一：detached HEAD，跳过（设 DEPLOY_TAG 并 checkout 分支生效）"
+    return 0
+  fi
+  git -C "$ROOT" fetch --tags --force origin "$branch" >/dev/null 2>&1 \
+    || { (( JSON )) || echo "[up] tag 归一：git fetch --tags --force 失败，跳过"; return 0; }
+  # annotated tag 取 ^{} 解引用行；轻量 tag 回退普通行。
+  remote_deref="$(timeout 25 git -C "$ROOT" ls-remote --tags origin "refs/tags/${tag}^{}" 2>/dev/null | awk 'NR==1{print $1}')"
+  [[ -n "$remote_deref" ]] || remote_deref="$(timeout 25 git -C "$ROOT" ls-remote --tags origin "refs/tags/${tag}" 2>/dev/null | awk 'NR==1{print $1}')"
+  if [[ -z "$remote_deref" ]]; then
+    (( JSON )) || echo "[up] tag 归一：远端无 tag $tag，跳过（未打 tag 的分支不算异常）"
+    return 0
+  fi
+  # 确保远端 tag 指向的 commit 对象本地可达（fetch 已覆盖，兜底再取一次）。
+  git -C "$ROOT" cat-file -e "${remote_deref}^{commit}" 2>/dev/null \
+    || git -C "$ROOT" fetch --quiet origin "$branch" >/dev/null 2>&1 || true
+  local_deref="$(git -C "$ROOT" rev-parse "${tag}^{}" 2>/dev/null || echo '')"
+  if [[ "$local_deref" != "$remote_deref" ]]; then
+    (( JSON )) || echo "[up] tag 归一：$tag 本地=${local_deref:-缺失} → 远端=$remote_deref（以远端为准）"
+    git -C "$ROOT" tag -f -a "$tag" "$remote_deref" -m "m3.0.10 normalize to remote $remote_deref" >/dev/null 2>&1 || rc=1
+    if (( rc == 0 )); then
+      (( JSON )) || echo "[up] tag 归一：$tag 已重建指向远端 $remote_deref"
+    else
+      echo "✗ [up] tag 归一失败：无法重建本地 tag $tag" >&2
+      return 1
+    fi
+  else
+    (( JSON )) || echo "[up] tag 归一：$tag 本地/远端一致（$remote_deref）"
+  fi
+  return 0
+}
+if (( ! DRY )) && [[ "$MODE" == "full" ]]; then
+  normalize_deploy_tag || { echo "✗ 部署 tag 归一失败，拒绝起栈" >&2; exit 2; }
+fi
+
 # M3.0.8 T3（G3）：起栈前置同源可审计检查——本地 HEAD 内容必须与远端分支一致。
 if (( ! DRY )) && [[ "$MODE" == "full" ]] && [ -f "$ROOT/scripts/check-remote-audit.sh" ]; then
   (( JSON )) || echo "[up] 起栈前置：同源可审计检查（本地 HEAD tree vs origin/<branch>）"

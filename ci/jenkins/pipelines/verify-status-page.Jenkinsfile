@@ -19,9 +19,11 @@ pipeline {
         }
         stage('report-consistency') {
             steps {
-                // M3.0.2 T6：只读 latest.json，三字段 commit/deployTag/tagCommit + consistent 必须齐全，
-                // consistent=YES 且 commit==tagCommit（真同源，杜绝同源自证）。
-                // 反证：用旧 checkout 报告（无 tag / tagCommit 指向旧 SHA）替换 latest.json 必 FAILURE。
+                // M3.0.2 T6：只读 latest.json，commit/deployTag/tagCommit + consistent 字段齐全。
+                // m3.0.10 T1/T3（H1/H2）：tagCommit 是远端真源（audit_tag_deref），commit 是本机工作区头，
+                //   两者允许不同（tree-equal）；本断言改判 tagCommit == audit_tag_deref（均非 unknown），
+                //   杜绝"commit==tagCommit"本地同源自证。consistent 由 selfcheck 三条件算，这里只验字段一致。
+                // 反证：伪造 tagCommit=deadbee 而 audit_tag_deref 为真实 SHA → FAILURE（见 console 注释）。
                 sh '''
                     set -uo pipefail
                     R=/opt/orgflow/reports/latest.json
@@ -30,15 +32,19 @@ pipeline {
                       commit="$(jq -r '.commit // empty' "$R" 2>/dev/null)"
                       dtag="$(jq -r '.deployTag // empty' "$R" 2>/dev/null)"
                       tcommit="$(jq -r '.tagCommit // empty' "$R" 2>/dev/null)"
+                      atderef="$(jq -r '.audit_tag_deref // empty' "$R" 2>/dev/null)"
                       cons="$(jq -r '.consistent // empty' "$R" 2>/dev/null)"
-                      echo "[同源] commit=$commit deployTag=$dtag tagCommit=$tcommit consistent=$cons"
+                      echo "[同源] commit=$commit deployTag=$dtag tagCommit=$tcommit audit_tag_deref=$atderef consistent=$cons"
                       [ -n "$commit" ] || { echo "✗ commit 空"; rc=1; }
                       [ -n "$dtag" ] || { echo "✗ deployTag 字段缺失（旧报告）"; rc=1; }
                       [ "$dtag" != "none" ] || { echo "✗ deployTag=none（HEAD 无匹配 tag）"; rc=1; }
                       [ -n "$tcommit" ] || { echo "✗ tagCommit 字段缺失（旧报告）"; rc=1; }
                       [ "$tcommit" != "unknown" ] || { echo "✗ tagCommit=unknown"; rc=1; }
+                      [ -n "$atderef" ] || { echo "✗ audit_tag_deref 字段缺失（旧报告）"; rc=1; }
+                      [ "$atderef" != "unknown" ] || { echo "✗ audit_tag_deref=unknown"; rc=1; }
                       [ "$cons" = "YES" ] || { echo "✗ consistent=$cons != YES"; rc=1; }
-                      [ "$commit" = "$tcommit" ] || { echo "✗ commit=$commit != tagCommit=$tcommit"; rc=1; }
+                      # m3.0.10 T3：tagCommit 必须等于远端 tag deref（单一权威 SHA）。
+                      [ "$tcommit" = "$atderef" ] || { echo "✗ tagCommit=$tcommit != audit_tag_deref=$atderef（远端真源）"; rc=1; }
                     fi
                     exit "$rc"
                 '''

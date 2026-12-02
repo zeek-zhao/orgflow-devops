@@ -160,8 +160,8 @@ fi
 if ! grep -q 'deployTag' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
    || ! grep -q 'tagCommit' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
    || ! grep -q 'describe --tags --exact-match HEAD' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
-   || ! grep -q 'tagCommit != ' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
-  echo "✗ 缺报告同源真校验字段（deployTag/tagCommit/describe --tags --exact-match，m3.0.2 T6）" >&2; rc=1
+   || ! grep -q 'tagCommitLocal != ' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ 缺报告同源真校验字段（deployTag/tagCommit/tagCommitLocal/describe --tags --exact-match，m3.0.2 T6 / m3.0.10 T1）" >&2; rc=1
 fi
 if ! grep -q 'deployTag' ci/jenkins/pipelines/verify-status-page.Jenkinsfile \
    || ! grep -q 'tagCommit' ci/jenkins/pipelines/verify-status-page.Jenkinsfile; then
@@ -321,10 +321,10 @@ if [ ! -f scripts/check-remote-audit.sh ] \
   echo "✗ 缺远端可审计实现（check-remote-audit.sh + tree 比对 + 信号 + pre-hook，m3.0.8 T3）" >&2; rc=1
 fi
 if ! grep -q 'remote_audit.signal' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
-   || ! grep -q "am.audited != 'YES'" ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q "audited == 'YES'" ci/jenkins/pipelines/selfcheck.Jenkinsfile \
    || ! grep -q '部署提交未推送' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
    || ! grep -q 'audit_hint' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
-  echo "✗ selfcheck 缺远端审计判定/未推送红字（m3.0.8 T3）" >&2; rc=1
+  echo "✗ selfcheck 缺远端审计判定/未推送红字（m3.0.8 T3 / m3.0.10 T1）" >&2; rc=1
 fi
 if ! grep -q 'check-remote-audit.sh' up.sh \
    || ! grep -q '未推送\|先 push\|拒绝' up.sh; then
@@ -405,7 +405,40 @@ if ! grep -q 'verify-all HEAVY=1 执行（不设定时器）' ci/jenkins/pipelin
   echo "✗ selfcheck heavyNote 未改 m3.0.9 T2 文案（手动触发/HEAVY=1/不设定时器）" >&2; rc=1
 fi
 
+# m3.0.10 T1（H1/H2）：tagCommit 只认远端真源 audit_tag_deref，本地 rev-list 仅记 tagCommitLocal。
+if ! grep -q 'tagCommitLocal' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q 'tagCommit = auditTagDeref' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q '"tagCommitLocal"' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ selfcheck 的 tagCommit 未取远端 deref / 缺 tagCommitLocal（m3.0.10 T1）" >&2; rc=1
+fi
+# consistent 三条件（audited / tag_deref==remote_sha / tree==remote tree），不得只剩 commit==tagCommit 自证。
+if ! grep -q "audited == 'YES'" ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q 'auditTagDeref == auditRemoteSha' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q 'localTree == auditRemoteTree' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ selfcheck consistent 缺三条件（远端可核验）断言（m3.0.10 T1）" >&2; rc=1
+fi
+if grep -q 'commit == tagCommit && tagCommit' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ selfcheck 仍有 commit==tagCommit 自证判据（m3.0.10 T2 要求移除）" >&2; rc=1
+fi
+# 页面只有一个权威 SHA（audit_sha），不得再出现旧的"deploy_tag（tag 指向 SHA）"双标题。
+if grep -qF 'deploy_tag（tag 指向 SHA）' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ selfcheck HTML 仍有旧 deploy_tag 行（m3.0.10 T1 要求单一权威 SHA）" >&2; rc=1
+fi
+if ! grep -qF 'audit_sha（GitHub 可查）' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ selfcheck HTML 缺 audit_sha 权威行（m3.0.10 T1）" >&2; rc=1
+fi
+# m3.0.10 T2：up.sh 部署前置 tag 归一（fetch --tags --force + 以远端为准重建）。
+if ! grep -q 'normalize_deploy_tag' up.sh \
+   || ! grep -q 'fetch --tags --force' up.sh; then
+  echo "✗ up.sh 缺部署 tag 归一（m3.0.10 T2）" >&2; rc=1
+fi
+# m3.0.10 T3：verify-status-page 必须断言 tagCommit==audit_tag_deref。
+if ! grep -q 'audit_tag_deref' ci/jenkins/pipelines/verify-status-page.Jenkinsfile \
+   || ! grep -q 'tagCommit.*audit_tag_deref\|tcommit.*atderef' ci/jenkins/pipelines/verify-status-page.Jenkinsfile; then
+  echo "✗ verify-status-page 缺 tagCommit==audit_tag_deref 断言（m3.0.10 T3）" >&2; rc=1
+fi
+
 if [[ $rc -eq 0 ]]; then
-  echo "✓ 自检清单门禁：${n} 项（表头/列/id 唯一/target 存在/verify-* 全覆盖/result+overall+mechanism+alive+instances/backup 断言字段；无 data-drill、无长定时 cron；m3.0.6 backup_auto/覆盖矩阵/6h 阈值；m3.0.7 信号身份时效/隐藏/路径解析/采集时间；m3.0.8 底盘检查/同源可审计/矩阵按行时间；m3.0.9 audit 行/定时文案清理）"
+  echo "✓ 自检清单门禁：${n} 项（表头/列/id 唯一/target 存在/verify-* 全覆盖/result+overall+mechanism+alive+instances/backup 断言字段；无 data-drill、无长定时 cron；m3.0.6 backup_auto/覆盖矩阵/6h 阈值；m3.0.7 信号身份时效/隐藏/路径解析/采集时间；m3.0.8 底盘检查/同源可审计/矩阵按行时间；m3.0.9 audit 行/定时文案清理；m3.0.10 tagCommit 远端真源/三条件 consistent/单一权威 SHA/tag 归一）"
 fi
 exit $rc

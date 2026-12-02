@@ -226,13 +226,14 @@ pipeline {
                         def deployedHead = sh(script: "git -c safe.directory='*' -C /opt/orgflow/repo rev-parse HEAD 2>/dev/null || echo unknown", returnStdout: true).trim()
                         // deployTag = HEAD 上精确匹配的 tag（annotated/lightweight 均可）；取不到写 none。
                         def deployTag = sh(script: "git -c safe.directory='*' -C /opt/orgflow/repo describe --tags --exact-match HEAD 2>/dev/null || echo none", returnStdout: true).trim()
-                        // tagCommit = deployTag 指向的 commit SHA（rev-list 对 annotated/lightweight 都解引用到 commit）；无 tag 则 unknown。
-                        def tagCommit = 'unknown'
+                        // m3.0.10 T1（H1/H2）：tagCommitLocal = 本地 tag 经 rev-list 解引用的 commit SHA，
+                        // 仅作排障记录，不再作为 tagCommit 真源（本地自证缺陷）。tagCommit 稍后由远端真源 audit_tag_deref 覆盖。
+                        def tagCommitLocal = 'unknown'
                         if (deployTag != 'none') {
-                          tagCommit = sh(script: "git -c safe.directory='*' -C /opt/orgflow/repo rev-list -n 1 '${deployTag}' 2>/dev/null || echo unknown", returnStdout: true).trim()
+                          tagCommitLocal = sh(script: "git -c safe.directory='*' -C /opt/orgflow/repo rev-list -n 1 '${deployTag}' 2>/dev/null || echo unknown", returnStdout: true).trim()
                         }
-                        // consistent = commit == tagCommit && tagCommit != 'unknown'（真同源：旧 checkout 无匹配 tag → NO）。
-                        def consistent = (commit == tagCommit && tagCommit != 'unknown') ? 'YES' : 'NO'
+                        def tagCommit = 'unknown'    // 由下方 audit_tag_deref（远端 git ls-remote ^{} 行）覆盖
+                        def consistent = 'NO'         // 由下方三条件（远端可核验）计算，不再 commit==tagCommit 自证
                         // m3.0.8 T3（G3）/ m3.0.9 T1（H1）：远端可审计——读宿主 check-remote-audit.sh 信号。
                         // 本地 HEAD tree 与远端分支 tree 不一致（有未推送提交）或 tag 未指远端 sha → consistent=NO + 红字。
                         // m3.0.9 T1：解析 audit_mode/local_sha/remote_sha/tag/tag_deref，报告顶部写清"用哪个 SHA 审计"。
@@ -243,7 +244,10 @@ pipeline {
                         def auditRemoteSha = ''
                         def auditTag = ''
                         def auditTagDeref = ''
+                        def auditRemoteTree = ''    // m3.0.10 T1：远端分支 tree，用于 consistent 第三条件
+                        def audited = 'NO'          // m3.0.10 T1：远端审计结论，用于 consistent 第一条件
                         def aline = sh(script: 'cat /reports/selfcheck/.internal/.remote_audit.signal 2>/dev/null || true', returnStdout: true).trim()
+                        def localTree = sh(script: "git -c safe.directory='*' -C /opt/orgflow/repo rev-parse HEAD^{tree} 2>/dev/null || echo unknown", returnStdout: true).trim()
                         if (aline) {
                             def am = [:]
                             aline.split('\\|').each { kv ->
@@ -255,22 +259,38 @@ pipeline {
                             auditRemoteSha = am.remote_sha ?: ''
                             auditTag = am.tag ?: ''
                             auditTagDeref = am.tag_deref ?: ''
-                            echo "远端审计信号: audited=${am.audited} local_sha=${auditLocalSha} remote_sha=${auditRemoteSha} mode=${auditMode} tree=${am.local_tree}/${am.remote_tree} tag=${auditTag} deref=${auditTagDeref}"
-                            if (am.audited != 'YES') {
-                                consistent = 'NO'
-                                auditHint = '部署提交未推送或 tag 未指向远端提交，报告不可外部审计：' + (am.detail ?: '请先把当前提交 push 到 origin 并从远端重建 tag 后重跑 selfcheck')
-                            } else {
-                                // 可外部审计：顶部一行说明用哪个 SHA 审计；tree-equal 必须写清"本地未推送，用 remote_sha 审计"
+                            auditRemoteTree = am.remote_tree ?: ''
+                            audited = am.audited ?: 'NO'
+                            echo "远端审计信号: audited=${audited} local_sha=${auditLocalSha} remote_sha=${auditRemoteSha} mode=${auditMode} tree=${am.local_tree}/${auditRemoteTree} tag=${auditTag} deref=${auditTagDeref}"
+                            // 可外部审计：顶部一行说明用哪个 SHA 审计；tree-equal 必须写清"本地未推送，用 remote_sha 审计"
+                            if (audited == 'YES') {
                                 auditLine = 'audit: local_sha=' + auditLocalSha + ' remote_sha=' + auditRemoteSha + ' mode=' + auditMode + ' → 可审计'
                                 if (auditMode == 'tree-equal') {
                                     auditHint = '本地提交未推送，内容与远端 ' + auditRemoteSha + ' 一致，可用该 SHA 审计（tag ' + auditTag + ' → ' + auditTagDeref + '）'
                                 }
+                            } else {
+                                auditHint = '部署提交未推送或 tag 未指向远端提交，报告不可外部审计：' + (am.detail ?: '请先把当前提交 push 到 origin 并从远端重建 tag 后重跑 selfcheck')
                             }
                         } else {
-                            consistent = 'NO'
                             auditHint = '部署提交未推送，报告不可外部审计：缺远端审计信号，请用 make selfcheck / verify-all 触发'
                         }
-                        echo "报告同源: report_commit=${commit} deployed_head=${deployedHead} deploy_tag=${deployTag} tag_commit=${tagCommit} consistent=${consistent} audit_line=${auditLine} audit_hint=${auditHint}"
+                        // m3.0.10 T1（H1/H2）：tagCommit 只认远端真源 audit_tag_deref（git ls-remote --tags ^{} 行），
+                        // 本地 rev-list 值 tagCommitLocal 仅排障；两者不一致时以远端为准并在 auditHint 记差异。
+                        if (auditTagDeref && auditTagDeref != 'unknown') {
+                            if (tagCommitLocal != 'unknown' && tagCommitLocal != auditTagDeref) {
+                                auditHint = '本地 tag 指向 ' + tagCommitLocal + '（tagCommitLocal），以远端 deref ' + auditTagDeref + ' 为准。' + auditHint
+                            }
+                            tagCommit = auditTagDeref
+                        } else {
+                            tagCommit = tagCommitLocal
+                        }
+                        // m3.0.10 T1（H2）：consistent 三条件同时成立才 YES，全部远端可核验、不自证：
+                        //   ① audited=YES  ② audit_tag_deref==audit_remote_sha  ③ deployedHead tree==remote tree
+                        def c1 = (audited == 'YES')
+                        def c2 = (auditTagDeref && auditTagDeref != 'unknown' && auditTagDeref == auditRemoteSha)
+                        def c3 = (localTree != 'unknown' && auditRemoteTree && auditRemoteTree != 'unknown' && localTree == auditRemoteTree)
+                        consistent = (c1 && c2 && c3) ? 'YES' : 'NO'
+                        echo "报告同源: report_commit=${commit} deployed_head=${deployedHead} deploy_tag=${deployTag} tag_commit=${tagCommit} tag_commit_local=${tagCommitLocal} consistent=${consistent}(c1=${c1}/c2=${c2}/c3=${c3} localTree=${localTree}/remoteTree=${auditRemoteTree}) audit_line=${auditLine} audit_hint=${auditHint}"
                         // 2) Jenkins 版本：jenkins.version → war MANIFEST Implementation-Version → unknown。
                         def jver = sh(script: '''
                             v="$(cat /var/jenkins_home/jenkins.version 2>/dev/null | tr -d '\\r\\n' || true)"
@@ -323,8 +343,8 @@ pipeline {
                         ''', returnStdout: true).trim()
                         if (!mechanism) mechanism = 'unknown'
                         echo "报告 mechanism 来源独立化：mechanism=${mechanism}"
-                        def json = buildJson(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, backupFinishedAt, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, auditLine, auditMode, auditLocalSha, auditRemoteSha, auditTag, auditTagDeref, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
-                        def html = renderHtml(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, backupFinishedAt, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, auditLine, auditMode, auditLocalSha, auditRemoteSha, auditTag, auditTagDeref, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
+                        def json = buildJson(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, backupFinishedAt, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, tagCommitLocal, consistent, auditHint, auditLine, auditMode, auditLocalSha, auditRemoteSha, auditTag, auditTagDeref, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
+                        def html = renderHtml(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, backupFinishedAt, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, tagCommitLocal, consistent, auditHint, auditLine, auditMode, auditLocalSha, auditRemoteSha, auditTag, auditTagDeref, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
                         def reportDir = '/reports/selfcheck'
                         def base = "${reportDir}/selfcheck-${env.BUILD_NUMBER}"
                         writeFile file: "${base}.json", text: json
@@ -348,7 +368,7 @@ pipeline {
 }
 
 // 手工 JSON 序列化（沙箱无 groovy.json.JsonOutput）：字符串转义 + 拼接。
-def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, backupFinishedAt, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, auditLine, auditMode, auditLocalSha, auditRemoteSha, auditTag, auditTagDeref, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
+def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, backupFinishedAt, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, tagCommitLocal, consistent, auditHint, auditLine, auditMode, auditLocalSha, auditRemoteSha, auditTag, auditTagDeref, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
     def esc = { s -> (s ?: '').toString()
         .replace('\\', '\\\\').replace('"', '\\"')
         .replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') }
@@ -371,7 +391,8 @@ def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, 
         '","overall":"' + esc(overall) +
         '","result":"' + esc(overall) +
         '","commit":"' + esc(commit) + '","deployedHead":"' + esc(deployedHead) +
-        '","deployTag":"' + esc(deployTag) + '","tagCommit":"' + esc(tagCommit) + '","consistent":"' + esc(consistent) +
+        '","deployTag":"' + esc(deployTag) + '","tagCommit":"' + esc(tagCommit) +
+        '","tagCommitLocal":"' + esc(tagCommitLocal) + '","consistent":"' + esc(consistent) +
         '","audit_hint":"' + esc(auditHint) + '","audit_line":"' + esc(auditLine) +
         '","audit_mode":"' + esc(auditMode) + '","audit_local_sha":"' + esc(auditLocalSha) +
         '","audit_remote_sha":"' + esc(auditRemoteSha) + '","audit_tag":"' + esc(auditTag) +
@@ -384,7 +405,7 @@ def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, 
 }
 
 // 自包含 HTML：内联 CSS、无外链、无 JS；表格 + 状态色块 + 总判 + 环境快照 + 未覆盖提示。
-def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail, backupFinishedAt, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, auditLine, auditMode, auditLocalSha, auditRemoteSha, auditTag, auditTagDeref, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
+def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail, backupFinishedAt, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, tagCommitLocal, consistent, auditHint, auditLine, auditMode, auditLocalSha, auditRemoteSha, auditTag, auditTagDeref, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
     def esc = { s -> (s ?: '').toString().replace('&','&amp;').replace('<','&lt;').replace('>','&gt;').replace('"','&quot;') }
     def color = overall=='PASS' ? '#2e7d32' : (overall=='FAIL' ? '#c62828' : '#ef6c00')
     def sb = ''
@@ -446,12 +467,15 @@ def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail,
     sb = sb + '<tr><td>隔离演练（verify-restore-drill）</td><td class="skip">未纳入</td><td class="ev">' + esc(covDrill) + '</td><td class="ev">' + covDrillCell + '</td></tr>'
     sb = sb + '</tbody></table>'
     sb = sb + '<p class="note">说明：总判 PASS 仅代表 22 项，不含评审流与隔离演练；后两项请查上表"最近一次/采集时间"或单独触发。采集时间仅展示"何时跑的、距今多久"，不设时间红线、不判红（m3.0.9 T5）。</p>'
-    // m3.0.1 T4：报告顶部工作区实际头 / 报告 commit；m3.0.2 T6：顶部显示 commit/tag/consistent 三行真同源。
+    // m3.0.10 T1（H1）：页面只保留一个权威 SHA（audit_sha，远端 github 可查），不再出现两个"tag 指向"。
+    //   deployed_head = 本机工作区实际头；audit_sha = tagCommit（远端 deref）；两者各自标明来源。
     def consColor = (consistent=='YES') ? '#2e7d32' : '#c62828'
     sb = sb + '<p class="meta">report_commit（报告采集头）：<span class="ev">' + esc(commit) + '</span></p>'
-    sb = sb + '<p class="meta">deploy_tag（tag 指向 SHA）：' + esc(deployTag) + '　<span class="ev">' + esc(tagCommit) + '</span></p>'
-    sb = sb + '<p class="meta">deployed_head（工作区实际头）：<span class="ev">' + esc(deployedHead) +
-        '</span>　同源（commit==tagCommit）：<span style="color:' + consColor + ';font-weight:700">' + esc(consistent) + '</span></p>'
+    sb = sb + '<p class="meta">deployed_head（本机工作区）：<span class="ev">' + esc(deployedHead) + '</span></p>'
+    sb = sb + '<p class="meta">audit_sha（GitHub 可查）：<span class="ev">' + esc(tagCommit) +
+        '</span> ← tag ' + esc(auditTag ?: deployTag) +
+        '　同源（三条件均远端可核验）：<span style="color:' + consColor + ';font-weight:700">' + esc(consistent) + '</span></p>'
+    sb = sb + '<p class="meta" style="color:#556">tagCommitLocal（本机 rev-list，仅排障）：<span class="ev">' + esc(tagCommitLocal) + '</span></p>'
     // m3.0.9 T1（H1）：顶部一行写清"用哪个 SHA 审计"；tree-equal 的 auditHint 是绿色说明而非红字告警。
     if (auditLine) sb = sb + '<p class="meta" style="color:#2e7d32;font-weight:700">' + esc(auditLine) + '</p>'
     if (auditHint) {

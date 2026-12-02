@@ -28,7 +28,7 @@
 #   bash scripts/check-remote-audit.sh                # 执行 + 写信号
 #   CHECK_NO_SIGNAL=1 bash scripts/check-remote-audit.sh   # 只断言（up.sh 前置）
 #   AUDIT_BRANCH=<branch> 覆盖分支名（默认当前分支）
-#   AUDIT_TAG=<tag>       覆盖部署 tag 名（默认 m3.0.9-audit-sha）
+#   AUDIT_TAG=<tag>       覆盖部署 tag 名（默认 m3.0-closure：M3.0.10 封版后部署 tag 即封版 tag；旧 tag m3.0.9-audit-sha 保留不移动）
 #   TAG_DEREF_REQUIRED=0  仅测试用：跳过 tag deref 断言（生产恒为 1）
 #   SELFCHECK_REPORTS_HOST / SELFCHECK_RUN_ID 同宿主信号惯例。
 set -uo pipefail
@@ -36,7 +36,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 
 BRANCH="${AUDIT_BRANCH:-$(git branch --show-current 2>/dev/null || echo '')}"
-AUDIT_TAG="${AUDIT_TAG:-m3.0.9-audit-sha}"
+AUDIT_TAG="${AUDIT_TAG:-m3.0-closure}"
 TAG_REQUIRED="${TAG_DEREF_REQUIRED:-1}"
 NO_SIGNAL="${CHECK_NO_SIGNAL:-0}"
 rc=0; detail=""

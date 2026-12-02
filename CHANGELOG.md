@@ -2,6 +2,16 @@
 
 本文件记录 orgflow-devops（M0 最小 DevOps 底座 + M1 Jenkins）的版本变更。格式遵循「保持一个版本一段、新增在上」的轻量约定。
 
+## [m3.0.10-closure] — 2026-12-02（一次收口：tagCommit 远端真源、三条件 consistent、单一权威 SHA、推完再打 tag、M3.0 封版）
+
+> 基线 `8d82d38`（tag `m3.0.9-audit-sha`），分支 `feat/m2-gerrit-cgit-harbor`，**不合并 main**，旧 tag 不移动。依据《OrgFlow M3.0.10 施工提示词：一次收口，让 M3.0 可以封版》。逐条实测见 `docs/records/执行日志/2026-12-02.md`；封版总账见 `docs/records/M3.0-封版记录.md`。硬约束同前：无告警外发/监控/多环境/任何定时器/常驻守护/自动调度。
+>
+> - **T1 tagCommit 只认远端真源（H1/H2）**：报告 `tagCommit` 优先取 `audit_tag_deref`（`git ls-remote --tags ^{}` 行），本地 rev-list 值记 `tagCommitLocal`（仅排障）；consistent 改三条件（audited=YES / deref==remote_sha / deployedHead tree==remote tree）均远端可核验，移除 `commit==tagCommit` 自证；页面删旧 `deploy_tag（tag 指向 SHA）` 行，改 `deployed_head（本机工作区）` 与 `audit_sha（GitHub 可查）← tag` 两行，全页单一权威 SHA。反证：本地 tag 改指本地提交→tagCommit 仍取远端 deref、tagCommitLocal 显示差异；远端 tag 删除→audited=NO+consistent=NO。
+> - **T2 推完再打 tag（H3/H4）**：`up.sh` full 前置在 remote-audit 之前新增 `normalize_deploy_tag()`（`git fetch --tags --force`，本地 tag deref≠远端则以远端为准重建并打印前后值）；发布顺序固定 `commit → push → fetch --tags --force → 远端 sha 打 tag → push tag → up.sh`。目标 audit_mode=sha-equal，tree-equal 须页面写明原因。本地误指的 `m3.0.9-audit-sha` 归一到远端 `8d82d38`。
+> - **T3 门禁钉死（防回退）**：`check-selfcheck.sh` 断言 tagCommit 来自远端 deref/三条件 consistent/单一权威 SHA/up.sh tag 归一；`verify-status-page` 断言 tagCommit==audit_tag_deref（非 unknown）。反证伪造 tagCommit=deadbee 必 FAILURE。
+> - **T4 封版记录（H5）**：新建 `docs/records/M3.0-封版记录.md`（11 个 tag 远端 sha、能力清单、证据索引三列对齐、明确不做、已知限制、封版 tag `m3.0-closure`）；自检框架 5.2.2f 同步。
+> - **T5 收尾验证**：`make check`/`make test`/`make selfcheck`（22 项）/`make drill`/评审流各一次；最终报告 22/22、consistent=YES、backup startup-verified、HOST_OK、覆盖矩阵本轮时间；封版 tag `m3.0-closure` 打在远端 sha 并用 `git ls-remote --tags` 复核 deref。
+
 ## [m3.0.9-audit-sha] — 2026-12-02（审计 SHA 写清、定时文案清理、底盘证据、UI 直触发 WARN、判据改"启动即验"）
 
 > 基线 `9e3dfd4`（tag `m3.0.8-host-guard`），分支 `feat/m2-gerrit-cgit-harbor`，**不合并 main**，旧 tag 不移动。依据《OrgFlow M3.0.9 施工提示词》。逐条实测见 `docs/records/执行日志/2026-12-02.md`。硬约束同前：无告警外发/监控/多环境/任何定时器/常驻守护/自动调度。
