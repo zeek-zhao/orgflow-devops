@@ -91,12 +91,18 @@ fi
 
 # M3.0.9 T1：tag 必须打在远端 sha 上——远端 tag deref == remote_sha，否则 audited=NO。
 if [ "$rc" -eq 0 ] && [ "$TAG_REQUIRED" = "1" ]; then
+  # annotated tag 输出两行：tag object 行在前、^{} deref 行在后。必须优先取 ^{} 行，
+  # 否则会把 tag object SHA 误当 deref → audited=NO（M3.0.9 实测修复）。
+  # 轻量 tag 无 ^{} 行，回退取普通行。
+  tag_lines=""
   for _try in 1 2 3; do
-    # annotated tag 的 ^{} 行给出 deref；轻量 tag 只有一行（同样取 $1）。
-    tag_deref="$(timeout 25 git ls-remote --tags origin "refs/tags/$AUDIT_TAG*" 2>/dev/null \
-                 | grep -E "refs/tags/${AUDIT_TAG}(\^\{\})?$" | awk 'NR==1{print $1}')"
-    [ -n "$tag_deref" ] && break
+    tag_lines="$(timeout 25 git ls-remote --tags origin "refs/tags/$AUDIT_TAG*" 2>/dev/null)"
+    [ -n "$tag_lines" ] && break
   done
+  tag_deref="$(printf '%s\n' "$tag_lines" | grep -E "refs/tags/${AUDIT_TAG}\^\{\}$" | awk 'NR==1{print $1}')"
+  if [ -z "$tag_deref" ]; then
+    tag_deref="$(printf '%s\n' "$tag_lines" | grep -E "refs/tags/${AUDIT_TAG}$" | awk 'NR==1{print $1}')"
+  fi
   echo "[remote-audit] tag=$AUDIT_TAG remote_deref=${tag_deref:-缺失} (expect remote_sha=$remote_sha)"
   if [ -z "$tag_deref" ]; then
     audited=NO
