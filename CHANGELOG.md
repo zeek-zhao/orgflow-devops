@@ -2,6 +2,17 @@
 
 本文件记录 orgflow-devops（M0 最小 DevOps 底座 + M1 Jenkins）的版本变更。格式遵循「保持一个版本一段、新增在上」的轻量约定。
 
+## [m3.0.9-audit-sha] — 2026-12-02（审计 SHA 写清、定时文案清理、底盘证据、UI 直触发 WARN、判据改"启动即验"）
+
+> 基线 `9e3dfd4`（tag `m3.0.8-host-guard`），分支 `feat/m2-gerrit-cgit-harbor`，**不合并 main**，旧 tag 不移动。依据《OrgFlow M3.0.9 施工提示词》。逐条实测见 `docs/records/执行日志/2026-12-02.md`。硬约束同前：无告警外发/监控/多环境/任何定时器/常驻守护/自动调度。
+>
+> - **T1 报告写清远端提交（H1）**：`check-remote-audit.sh` 信号增 `local_sha/remote_sha/remote_tree/audit_mode(sha-equal|tree-equal)/tag/tag_deref`；新增 tag 远端 deref == remote_sha 断言（否则 audited=NO 并提示从远端重建 tag）；报告 JSON+HTML 顶部增一行 `audit: local_sha=.. remote_sha=.. mode=.. → 可审计`，tree-equal 写明"本地提交未推送，可用 remote_sha 审计"；m3.0.9 tag 打在远端 sha 上。反证：未推送提交→audited=NO+up.sh 拒绝；tag 指旧提交→审计失败提示重建。
+> - **T2 修正 heavyNote 文案（H2）**：删"改由单独定时任务执行"，改"默认跳过，需手动触发或随 verify-all HEAVY=1 执行（不设定时器）"；`check-selfcheck.sh` 增门禁禁止 ci/config 出现肯定性定时表述；`selfcheck.groovy` 参数描述同步。
+> - **T3 底盘检查留证据（H3）**：`verify-host-storage` 成功写 `currentBuild.description=HOST_OK root=.. free=.. tailscale=online funnel=443/8443/10000`，报告该行 evidence 可见（与 quota/backup 同口径）。
+> - **T4 UI 直触发不假红（H4）**：信号年龄 >30min → Job SUCCESS 但 description=`HOST_STALE(Xmin)`，selfcheck 降级该行 WARN（不计 FAIL）并带提示；信号缺失仍 FAILURE。反证：陈旧信号→WARN 提示；删信号→FAILURE。
+> - **T5 判据改"这次起来验过没有"（H5）**：`up.sh` full 启动前无条件补跑 `backup-run.sh` 且 verify.ok 才继续起栈（写 `.startup-anchor` 本次启动 epoch）；删 26h/20h 时间判据；`verify-backup` 删 age≤26h 判红，改 verify.ok + `finished_at >= .startup-anchor`（完整性维度 sha256/fsck/条目数/verify 仍判红）；演练/评审流不设时间红线、不判红；报告顶部两行事实陈述 `backup: <finished_at>（verify ok，本次启动后已验）` / `drill: <finished_at>（mode=full）`。反证：tar 改坏→verify-backup FAILURE。
+> - **T6 收尾**：自检框架/CHANGELOG/执行日志更新；`make check`/`make test` 全绿；selfcheck 22 项、verify-all 22 项；annotated tag `m3.0.9-audit-sha` 打在远端 sha，git ls-remote 核验 deref==remote_sha。
+
 ## [m3.0.8-host-guard] — 2026-12-01（恢复后必验、底盘必检、同源必可审计）
 
 > 基线 `a033a94`（含 m3.0.7-signal-trust，tag 实际指向 `477f781`），分支 `feat/m2-gerrit-cgit-harbor`，**不合并 main**，旧 tag 不移动。依据《OrgFlow M3.0.8 施工提示词：恢复后必验、底盘必检、同源必可审计》。逐条实测见 `docs/records/执行日志/2026-12-01.md`。硬约束同前：无告警外发/监控/多环境/任何定时器/常驻守护/自动调度。

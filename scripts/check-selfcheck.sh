@@ -221,9 +221,9 @@ if [ ! -f scripts/auto-backup-check.sh ] \
   echo "✗ 缺自检前备份补跑钩子（auto-backup-check.sh / jenkins-trigger AUTO_BACKUP，m3.0.6 T1）" >&2; rc=1
 fi
 if ! grep -q 'backup_auto' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
-   || ! grep -q "backupAuto = \"FAIL(rc=\${rc})\"" ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -qE "backupAuto = 'FAIL\(" ci/jenkins/pipelines/selfcheck.Jenkinsfile \
    || ! grep -q "overall = 'FAIL'" ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
-  echo "✗ selfcheck 缺 backup_auto 字段/FAIL 拉红（m3.0.6 T1）" >&2; rc=1
+  echo "✗ selfcheck 缺 backup_auto 字段/FAIL 拉红（m3.0.6 T1 / m3.0.9 T5 文案）" >&2; rc=1
 fi
 
 # m3.0.6 T2（E2）：覆盖矩阵（信号 + HTML 三行 + 边界文案 + verify-status-page 断言）。
@@ -287,7 +287,7 @@ if ! grep -q 'collected_at' scripts/coverage-signal.sh \
    || ! grep -q '采集时间' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
    || ! grep -q '陈旧' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
    || ! grep -q '采集时间' ci/jenkins/pipelines/verify-status-page.Jenkinsfile \
-   || ! grep -q '超过 24 小时标注' ci/jenkins/pipelines/verify-status-page.Jenkinsfile; then
+   || ! grep -qE '超过 24 小时标注|不设时间红线、不判红' ci/jenkins/pipelines/verify-status-page.Jenkinsfile; then
   echo "✗ 缺采集时间/陈旧实现（collected_at + 采集时间列 + 24h 陈旧，m3.0.7 T4）" >&2; rc=1
 fi
 
@@ -341,7 +341,71 @@ if ! grep -q 'review_ts' scripts/coverage-signal.sh \
   echo "✗ 缺覆盖矩阵按行时间（review_ts/drill_ts 信号+报告字段，m3.0.8 T4）" >&2; rc=1
 fi
 
+# m3.0.9 T1（H1）：报告写清 remote_sha/audit_mode；tag deref == remote_sha 断言；顶部 audit 行。
+if ! grep -q 'audit_mode' scripts/check-remote-audit.sh \
+   || ! grep -q 'ls-remote --tags' scripts/check-remote-audit.sh \
+   || ! grep -q 'tag_deref' scripts/check-remote-audit.sh; then
+  echo "✗ check-remote-audit.sh 缺 audit_mode/tag deref 断言（m3.0.9 T1）" >&2; rc=1
+fi
+if ! grep -q 'audit_line' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q 'audit_remote_sha' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q 'audit_mode' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ selfcheck 缺 audit 行/字段（m3.0.9 T1）" >&2; rc=1
+fi
+# m3.0.9 T3（H3）：verify-host-storage 成功写 HOST_OK description；T4（H4）：陈旧写 HOST_STALE→WARN。
+if ! grep -q 'HOST_OK' ci/jenkins/pipelines/verify-host-storage.Jenkinsfile \
+   || ! grep -q 'HOST_STALE' ci/jenkins/pipelines/verify-host-storage.Jenkinsfile \
+   || ! grep -q 'currentBuild.description' ci/jenkins/pipelines/verify-host-storage.Jenkinsfile; then
+  echo "✗ verify-host-storage 缺 HOST_OK/HOST_STALE description（m3.0.9 T3/T4）" >&2; rc=1
+fi
+if ! grep -q 'HOST_STALE' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q "row.result = 'WARN'" ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ selfcheck 缺 HOST_STALE→WARN 降级（m3.0.9 T4）" >&2; rc=1
+fi
+
+# m3.0.9 T5（H5）：判据"多久没备份"→"这次起来验过没有"。
+# up.sh full 启动前无条件补跑 backup-run.sh + 写 .startup-anchor，删 26h 判断。
+if ! grep -q 'startup_backup_verify' up.sh \
+   || ! grep -q '\.startup-anchor' up.sh \
+   || ! grep -q 'verify.ok=true' up.sh; then
+  echo "✗ up.sh 缺启动前无条件备份验证/.startup-anchor（m3.0.9 T5）" >&2; rc=1
+fi
+if grep -qE 'age_h.*-gt 26|阈值 26h|age=\$\{age_h\}h >26h' up.sh; then
+  echo "✗ up.sh 仍有 26h 时间判据（m3.0.9 T5 要求删）" >&2; rc=1
+fi
+# auto-backup-check.sh 删 20h 判据（保留手动 --run 入口）。
+if grep -qE '^THRESHOLD_H=|^AUTO_BACKUP_AGE_H=|age_h.*-le.*[^0-9]20' scripts/auto-backup-check.sh; then
+  echo "✗ auto-backup-check.sh 仍有 20h 判据（m3.0.9 T5）" >&2; rc=1
+fi
+if ! grep -q 'finished_at' scripts/auto-backup-check.sh; then
+  echo "✗ auto-backup-check.sh 未读 status.json finished_at（m3.0.9 T5）" >&2; rc=1
+fi
+# verify-backup 删 26h 判红、加 .startup-anchor 断言（完整性维度保留）。
+if grep -qE 'backup_age=\$\{age_h\}h.*max=26|备份年龄.*>26h' ci/jenkins/pipelines/verify-backup.Jenkinsfile; then
+  echo "✗ verify-backup 仍有 26h 判红（m3.0.9 T5）" >&2; rc=1
+fi
+if ! grep -q '\.startup-anchor' ci/jenkins/pipelines/verify-backup.Jenkinsfile \
+   || ! grep -q 'sha256sum -c' ci/jenkins/pipelines/verify-backup.Jenkinsfile; then
+  echo "✗ verify-backup 缺启动锚点断言或丢完整性断言（m3.0.9 T5）" >&2; rc=1
+fi
+# 报告顶部两行事实陈述 + 演练/评审流不判红。
+if ! grep -q 'backup: ' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q 'drill: ' ci/jenkins/pipelines/selfcheck.Jenkinsfile \
+   || ! grep -q 'backup_finished_at' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ selfcheck 缺 backup/drill 事实陈述行（m3.0.9 T5）" >&2; rc=1
+fi
+
+# m3.0.9 T2（H2）：ci/ 与 config/ 下不得再有"改由单独定时任务执行 / 单独定时跑"这类
+# 与"全项目不设定时器"冲突的肯定性表述。否定说明（"不是定时任务"/"删…定时"）允许。
+if grep -rnE '改由单独定时任务执行|单独定时(跑|执行|触发)|改走单独定时|由定时(任务)?执行' ci/ config/ 2>/dev/null | grep -vE '不是定时|删除.*定时|删.*定时|不设定时|禁.*定时'; then
+  echo "✗ ci/config 仍有与'不设定时器'冲突的定时表述（m3.0.9 T2）" >&2; rc=1
+fi
+# m3.0.9 T2：heavyNote 文案必须含"不设定时器"且不得含旧文案。
+if ! grep -q 'verify-all HEAVY=1 执行（不设定时器）' ci/jenkins/pipelines/selfcheck.Jenkinsfile; then
+  echo "✗ selfcheck heavyNote 未改 m3.0.9 T2 文案（手动触发/HEAVY=1/不设定时器）" >&2; rc=1
+fi
+
 if [[ $rc -eq 0 ]]; then
-  echo "✓ 自检清单门禁：${n} 项（表头/列/id 唯一/target 存在/verify-* 全覆盖/result+overall+mechanism+alive+instances/backup 断言字段；无 data-drill、无长定时 cron；m3.0.6 backup_auto/覆盖矩阵/6h 阈值；m3.0.7 信号身份时效/隐藏/路径解析/采集时间；m3.0.8 底盘检查/同源可审计/矩阵按行时间）"
+  echo "✓ 自检清单门禁：${n} 项（表头/列/id 唯一/target 存在/verify-* 全覆盖/result+overall+mechanism+alive+instances/backup 断言字段；无 data-drill、无长定时 cron；m3.0.6 backup_auto/覆盖矩阵/6h 阈值；m3.0.7 信号身份时效/隐藏/路径解析/采集时间；m3.0.8 底盘检查/同源可审计/矩阵按行时间；m3.0.9 audit 行/定时文案清理）"
 fi
 exit $rc

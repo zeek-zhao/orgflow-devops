@@ -90,8 +90,9 @@ pipeline {
                     done
                     # m3.0.6 T5（E4）：时效文案须为 6h 阈值（旧版 24h/数据已过期 视为过期实现）。
                     if grep -qF '超过 6 小时视为过期' "$H"; then echo "[时效] ✓ 6h 阈值文案存在"; else echo "✗ HTML 缺 6h 阈值文案"; rc=1; fi
-                    # m3.0.7 T4（F4）：24h 陈旧说明文案。
-                    if grep -qF '超过 24 小时标注' "$H"; then echo "[采集] ✓ 24h 陈旧说明存在"; else echo "✗ HTML 缺 24h 陈旧说明"; rc=1; fi
+                    # m3.0.9 T5（H5）：覆盖矩阵时间仅展示、不判红——不再强制旧 24h 红线文案，
+                    # 改为要求"不设时间红线/不判红"说明存在（演练/评审流不因时间变红）。
+                    if grep -qF '不设时间红线、不判红' "$H"; then echo "[采集] ✓ 时间仅展示不判红说明存在"; else echo "✗ HTML 缺'不设时间红线、不判红'说明"; rc=1; fi
                     exit "$rc"
                 '''
             }

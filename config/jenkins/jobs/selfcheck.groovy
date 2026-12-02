@@ -8,8 +8,8 @@ pipelineJob('selfcheck') {
     logRotator { daysToKeep(14); numToKeep(20) }
     parameters {
         stringParam('INCLUDE', '', '逗号分隔的 id；留空=全部')
-        // M2.5 P2-2：heavy 评审流默认不纳入常规自检（探针会推真实 change），改走单独定时。
-        stringParam('EXCLUDE', 'feat-review-flow', '逗号分隔要跳过的 id；默认跳过 heavy 评审流（单独定时跑）')
+        // M2.5 P2-2 / m3.0.9 T2：heavy 评审流默认不纳入常规自检（探针会推真实 change），需手动触发或随 verify-all HEAVY=1 执行，不设定时器。
+        stringParam('EXCLUDE', 'feat-review-flow', '逗号分隔要跳过的 id；默认跳过 heavy 评审流（需手动触发/HEAVY=1，不设定时器）')
         booleanParam('NEGATIVE', false, '演示报告失败态：强制第一条判 FAIL，不影响真实子 Job')
         stringParam('TIMEOUT_MIN', '20', '总超时（分钟）')
         // M3.0.7 T1（F1）：本轮 run_id（<epoch>-<pid>），由 jenkins-trigger.sh pre-hook 传入；

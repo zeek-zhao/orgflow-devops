@@ -14,6 +14,8 @@ def overall = 'n/a'
 // 字段值：SKIP(age=Xh) / OK(age=Xh) / FAIL(rc=N) / STALE(信号非本轮) / unknown（未走钩子/缺信号）。
 def backupAuto = 'unknown'
 def backupAutoDetail = ''
+// m3.0.9 T5（H5）：备份事实陈述的 finished_at（来自 status.json 信号），报告顶部 "backup: <ts>（verify ok，本次启动后已验）"
+def backupFinishedAt = 'unknown'
 // m3.0.6 T2（E2）：覆盖矩阵三项摘要，供报告顶部展示"21 项之外还有评审流/演练"。
 // m3.0.7：信号过期（ts 超 15min / run_id 不符）时评审流/演练值写 unknown(信号过期)。
 def covReview = 'unknown'
@@ -87,6 +89,12 @@ pipeline {
                         if (row.result == 'SUCCESS' && (row.evidence ?: '').contains('QUOTA_WARN')) {
                             row.result = 'WARN'
                         }
+                        // m3.0.9 T4（H4）：verify-host-storage 信号陈旧（UI 直触发未走 pre-hook）时，
+                        // Job 自身 SUCCESS 但 description 写 HOST_STALE → 该行降级 WARN（不计 FAIL），
+                        // 报告 evidence 保留提示；信号缺失则 Job FAILURE，仍为 FAIL。
+                        if (row.result == 'SUCCESS' && (row.evidence ?: '').contains('HOST_STALE')) {
+                            row.result = 'WARN'
+                        }
                         results << row
                         echo "  [${row.result}] ${c.id} ${c.title} ${row.duration}"
                     }
@@ -141,14 +149,18 @@ pipeline {
                                 echo "备份补跑信号 STALE（不判红）: ${why}"
                             } else {
                                 def st = m.status ?: ''
+                                def fin = m.finished_at ?: 'unknown'
                                 def age = m.age ?: '0'
                                 def rc = m.rc ?: '0'
                                 backupAutoDetail = m.detail ?: ''
-                                if (st == 'SKIP') backupAuto = "SKIP(age=${age}h)"
-                                else if (st == 'OK') backupAuto = "OK(age=${age}h)"
-                                else if (st == 'FAIL') { backupAuto = "FAIL(rc=${rc})"; overall = 'FAIL' }
+                                backupFinishedAt = fin
+                                // m3.0.9 T5（H5）：backup 行改为事实陈述"backup: <finished_at>（verify ok，本次启动后已验）"，
+                                // 不再显示 SKIP(age=Xh) 这类时间判据。FAIL（verify.ok!=true/缺失）仍拉红。
+                                if (st == 'OK') backupAuto = "OK(finished_at=${fin})"
+                                else if (st == 'FAIL') { backupAuto = 'FAIL(verify!=ok)'; overall = 'FAIL' }
+                                else if (st == 'SKIP') backupAuto = 'OK(旧钩子信号)'  // 兼容旧信号，不判红
                                 else { backupAuto = "unknown(status=${st})" }
-                                echo "备份补跑信号可信: status=${st} age=${age}h rc=${rc} run_id=${m.run_id} → backup_auto=${backupAuto}"
+                                echo "备份状态信号可信: status=${st} finished_at=${fin} run_id=${m.run_id} → backup_auto=${backupAuto}"
                             }
                         } else {
                             signalHint = '未走 pre-hook，请用 make selfcheck / verify-all 触发'
@@ -221,9 +233,16 @@ pipeline {
                         }
                         // consistent = commit == tagCommit && tagCommit != 'unknown'（真同源：旧 checkout 无匹配 tag → NO）。
                         def consistent = (commit == tagCommit && tagCommit != 'unknown') ? 'YES' : 'NO'
-                        // m3.0.8 T3（G3）：远端可审计——读宿主 check-remote-audit.sh 信号，
-                        // 本地 HEAD tree 与远端分支 tree 不一致（有未推送提交）→ consistent=NO + 页面红字。
+                        // m3.0.8 T3（G3）/ m3.0.9 T1（H1）：远端可审计——读宿主 check-remote-audit.sh 信号。
+                        // 本地 HEAD tree 与远端分支 tree 不一致（有未推送提交）或 tag 未指远端 sha → consistent=NO + 红字。
+                        // m3.0.9 T1：解析 audit_mode/local_sha/remote_sha/tag/tag_deref，报告顶部写清"用哪个 SHA 审计"。
                         def auditHint = ''
+                        def auditLine = ''          // 顶部一行：audit: local_sha=.. remote_sha=.. mode=.. → 可审计
+                        def auditMode = 'unknown'
+                        def auditLocalSha = ''
+                        def auditRemoteSha = ''
+                        def auditTag = ''
+                        def auditTagDeref = ''
                         def aline = sh(script: 'cat /reports/selfcheck/.internal/.remote_audit.signal 2>/dev/null || true', returnStdout: true).trim()
                         if (aline) {
                             def am = [:]
@@ -231,16 +250,27 @@ pipeline {
                                 def i = kv.indexOf('=')
                                 if (i > 0) am[kv.substring(0, i)] = kv.substring(i + 1)
                             }
-                            echo "远端审计信号: audited=${am.audited} local_tree=${am.local_tree} remote_tree=${am.remote_tree} remote_sha=${am.remote_sha}"
+                            auditMode = am.audit_mode ?: 'unknown'
+                            auditLocalSha = am.local_sha ?: ''
+                            auditRemoteSha = am.remote_sha ?: ''
+                            auditTag = am.tag ?: ''
+                            auditTagDeref = am.tag_deref ?: ''
+                            echo "远端审计信号: audited=${am.audited} local_sha=${auditLocalSha} remote_sha=${auditRemoteSha} mode=${auditMode} tree=${am.local_tree}/${am.remote_tree} tag=${auditTag} deref=${auditTagDeref}"
                             if (am.audited != 'YES') {
                                 consistent = 'NO'
-                                auditHint = '部署提交未推送，报告不可外部审计：本地 HEAD 内容与远端分支不一致，请先把当前提交 push 到 origin 后重跑 selfcheck'
+                                auditHint = '部署提交未推送或 tag 未指向远端提交，报告不可外部审计：' + (am.detail ?: '请先把当前提交 push 到 origin 并从远端重建 tag 后重跑 selfcheck')
+                            } else {
+                                // 可外部审计：顶部一行说明用哪个 SHA 审计；tree-equal 必须写清"本地未推送，用 remote_sha 审计"
+                                auditLine = 'audit: local_sha=' + auditLocalSha + ' remote_sha=' + auditRemoteSha + ' mode=' + auditMode + ' → 可审计'
+                                if (auditMode == 'tree-equal') {
+                                    auditHint = '本地提交未推送，内容与远端 ' + auditRemoteSha + ' 一致，可用该 SHA 审计（tag ' + auditTag + ' → ' + auditTagDeref + '）'
+                                }
                             }
                         } else {
                             consistent = 'NO'
                             auditHint = '部署提交未推送，报告不可外部审计：缺远端审计信号，请用 make selfcheck / verify-all 触发'
                         }
-                        echo "报告同源: report_commit=${commit} deployed_head=${deployedHead} deploy_tag=${deployTag} tag_commit=${tagCommit} consistent=${consistent} audit_hint=${auditHint}"
+                        echo "报告同源: report_commit=${commit} deployed_head=${deployedHead} deploy_tag=${deployTag} tag_commit=${tagCommit} consistent=${consistent} audit_line=${auditLine} audit_hint=${auditHint}"
                         // 2) Jenkins 版本：jenkins.version → war MANIFEST Implementation-Version → unknown。
                         def jver = sh(script: '''
                             v="$(cat /var/jenkins_home/jenkins.version 2>/dev/null | tr -d '\\r\\n' || true)"
@@ -265,8 +295,9 @@ pipeline {
 
                         // M2.5 P2-2：heavy 未纳入本轮时，报告顶部显式注明。
                         def excl = (params.EXCLUDE ?: '').split(',').collect{it.trim()}
+                        // m3.0.9 T2（H2）：删除旧的定时误导文案——全项目不设定时器，如实写手动触发/HEAVY=1。
                         def heavyNote = (excl.contains('feat-review-flow'))
-                            ? 'heavy 评审流（feat-review-flow）未纳入本轮：默认跳过，改由单独定时任务执行。'
+                            ? 'heavy 评审流（feat-review-flow）未纳入本轮：默认跳过，需手动触发或随 verify-all HEAVY=1 执行（不设定时器）。'
                             : ''
                         // m2.5.1 P2-2：配额证据过期只标 WARN（不判 FAIL），但报告顶部显式提示
                         // 真实构建将被 Quota gate 拦，避免误读"自检全绿=能构建"。
@@ -292,8 +323,8 @@ pipeline {
                         ''', returnStdout: true).trim()
                         if (!mechanism) mechanism = 'unknown'
                         echo "报告 mechanism 来源独立化：mechanism=${mechanism}"
-                        def json = buildJson(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
-                        def html = renderHtml(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
+                        def json = buildJson(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, backupFinishedAt, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, auditLine, auditMode, auditLocalSha, auditRemoteSha, auditTag, auditTagDeref, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
+                        def html = renderHtml(env.BUILD_NUMBER, now, generatedAt, generator, backupAuto, backupAutoDetail, backupFinishedAt, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, auditLine, auditMode, auditLocalSha, auditRemoteSha, auditTag, auditTagDeref, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn)
                         def reportDir = '/reports/selfcheck'
                         def base = "${reportDir}/selfcheck-${env.BUILD_NUMBER}"
                         writeFile file: "${base}.json", text: json
@@ -317,7 +348,7 @@ pipeline {
 }
 
 // 手工 JSON 序列化（沙箱无 groovy.json.JsonOutput）：字符串转义 + 拼接。
-def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
+def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, backupFinishedAt, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, auditLine, auditMode, auditLocalSha, auditRemoteSha, auditTag, auditTagDeref, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
     def esc = { s -> (s ?: '').toString()
         .replace('\\', '\\\\').replace('"', '\\"')
         .replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') }
@@ -332,6 +363,7 @@ def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, 
     return '{' + '"build":"' + esc(build) + '","time":"' + esc(now) +
         '","generated_at":"' + esc(generatedAt) + '","generator":"' + esc(generator) +
         '","backup_auto":"' + esc(backupAuto) + '","backup_auto_detail":"' + esc(backupAutoDetail) +
+        '","backup_finished_at":"' + esc(backupFinishedAt) +
         '","coverage_review_flow":"' + esc(covReview) + '","coverage_restore_drill":"' + esc(covDrill) +
         '","coverage_collected_at":"' + esc(covCollectedAt) + '","coverage_age_h":"' + esc(covAgeH) +
         '","coverage_stale":"' + esc(covStale) + '","coverage_review_ts":"' + esc(covReviewTs) +
@@ -340,7 +372,11 @@ def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, 
         '","result":"' + esc(overall) +
         '","commit":"' + esc(commit) + '","deployedHead":"' + esc(deployedHead) +
         '","deployTag":"' + esc(deployTag) + '","tagCommit":"' + esc(tagCommit) + '","consistent":"' + esc(consistent) +
-        '","audit_hint":"' + esc(auditHint) + '","jenkinsVersion":"' + esc(jver) + '","imageKeys":"' + esc(imageKeys) +
+        '","audit_hint":"' + esc(auditHint) + '","audit_line":"' + esc(auditLine) +
+        '","audit_mode":"' + esc(auditMode) + '","audit_local_sha":"' + esc(auditLocalSha) +
+        '","audit_remote_sha":"' + esc(auditRemoteSha) + '","audit_tag":"' + esc(auditTag) +
+        '","audit_tag_deref":"' + esc(auditTagDeref) +
+        '","jenkinsVersion":"' + esc(jver) + '","imageKeys":"' + esc(imageKeys) +
         '","images":"' + esc(images) + '","heavyNote":"' + esc(heavyNote) + '","quotaWarnNote":"' + esc(quotaWarnNote) +
         '","mechanism":"' + esc(mechanism) + '"' +
         ',"fail":' + nFail + ',"skipped":' + nSkip + ',"warn":' + nWarn + ',"total":' + results.size() +
@@ -348,7 +384,7 @@ def buildJson(build, now, generatedAt, generator, backupAuto, backupAutoDetail, 
 }
 
 // 自包含 HTML：内联 CSS、无外链、无 JS；表格 + 状态色块 + 总判 + 环境快照 + 未覆盖提示。
-def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
+def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail, backupFinishedAt, covReview, covDrill, covCollectedAt, signalHint, covAgeH, covStale, covReviewTs, covDrillTs, overall, commit, deployedHead, deployTag, tagCommit, consistent, auditHint, auditLine, auditMode, auditLocalSha, auditRemoteSha, auditTag, auditTagDeref, jver, imageKeys, images, heavyNote, quotaWarnNote, mechanism, results, nFail, nSkip, nWarn) {
     def esc = { s -> (s ?: '').toString().replace('&','&amp;').replace('<','&lt;').replace('>','&gt;').replace('"','&quot;') }
     def color = overall=='PASS' ? '#2e7d32' : (overall=='FAIL' ? '#c62828' : '#ef6c00')
     def sb = ''
@@ -378,10 +414,15 @@ def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail,
         'var base="生成时间（UTC）：" + g + "（距现在 " + h + " 小时）";' +
         'if(h>6){t.textContent=base + "　✗ 超过 6 小时视为过期，请重跑 selfcheck";el.classList.add("stale");}' +
         'else{t.textContent=base + "　✓ 数据新鲜";}})();</script>'
-    // m3.0.6 T1（E1）：自检前备份补跑结果行。FAIL 标红，STALE 橙色，其余绿色/中性。
-    def baColor = (backupAuto?.startsWith('FAIL')) ? '#c62828' : (backupAuto?.startsWith('STALE') ? '#ef6c00' : ((backupAuto == 'unknown') ? '#556' : '#2e7d32'))
-    sb = sb + '<p class="meta">自检前备份补跑（backup_auto）：<span style="color:' + baColor + ';font-weight:700">' + esc(backupAuto) +
-        '</span>' + (backupAutoDetail ? '　<span class="ev">' + esc(backupAutoDetail) + '</span>' : '') + '</p>'
+    // m3.0.9 T5（H5）：顶部两行事实陈述（不判时间维度）——
+    //   backup: <finished_at>（verify ok，本次启动后已验） / drill: <finished_at>（mode=full）
+    // FAIL（verify.ok!=true）仍标红；年龄不再展示/判红。
+    def baColor = (backupAuto?.startsWith('FAIL')) ? '#c62828' : ((backupAuto == 'unknown') ? '#556' : '#2e7d32')
+    def backupFact = 'backup: ' + (backupFinishedAt ?: 'unknown') +
+        (backupAuto?.startsWith('FAIL') ? '（verify 未通过，请检查 status.json）' : '（verify ok，本次启动后已验）')
+    sb = sb + '<p class="meta" style="color:' + baColor + ';font-weight:700">' + esc(backupFact) + '</p>'
+    def drillFact = 'drill: ' + ((covDrillTs && covDrillTs != 'unknown') ? covDrillTs : 'unknown') + '（mode=full；仅展示，不判红）'
+    sb = sb + '<p class="meta">' + esc(drillFact) + '</p>'
     // m3.0.7 T1（F1）：信号提示行——STALE/unknown 时显式可见，不判红。
     if (signalHint) sb = sb + '<p class="note" style="color:#c62828;font-weight:700">⚠ ' + esc(signalHint) + '</p>'
     // m3.0.6 T2（E2）：覆盖矩阵（固定三行）+ 边界声明。信息项，不参与总判。
@@ -392,7 +433,8 @@ def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail,
         def e = sh(script: "date -d '${ts}' +%s 2>/dev/null || echo 0", returnStdout: true).trim().toLong()
         if (e <= 0) return '<span class="ev">' + esc(ts) + '</span>'
         def ah = (genSec > e) ? (genSec - e).intdiv(3600) : 0
-        def stale = ((genSec - e) > 86400L) ? ' <span style="color:#c62828;font-weight:700">陈旧</span>' : ''
+        // m3.0.9 T5：不设 72h/48h 红线——"距今 Xh"仅展示；陈旧标记改中性灰（不判红/不打 ⚠）。
+        def stale = ((genSec - e) > 86400L) ? ' <span style="color:#556">陈旧</span>' : ''
         return esc(ts) + '（' + ah + 'h前）' + stale
     }
     def covReviewCell = rowTime(covReviewTs)
@@ -403,14 +445,20 @@ def renderHtml(build, now, generatedAt, generator, backupAuto, backupAutoDetail,
     sb = sb + '<tr><td>评审流（feat-review-flow）</td><td class="skip">未纳入（heavy）</td><td class="ev">' + esc(covReview) + '</td><td class="ev">' + covReviewCell + '</td></tr>'
     sb = sb + '<tr><td>隔离演练（verify-restore-drill）</td><td class="skip">未纳入</td><td class="ev">' + esc(covDrill) + '</td><td class="ev">' + covDrillCell + '</td></tr>'
     sb = sb + '</tbody></table>'
-    sb = sb + '<p class="note" style="color:#ef6c00">说明：总判 PASS 仅代表 22 项，不含评审流与隔离演练；后两项请查上表"最近一次/采集时间"或单独触发。采集时间超过 24 小时标注"陈旧"（仅信息提示，不判红）。</p>'
+    sb = sb + '<p class="note">说明：总判 PASS 仅代表 22 项，不含评审流与隔离演练；后两项请查上表"最近一次/采集时间"或单独触发。采集时间仅展示"何时跑的、距今多久"，不设时间红线、不判红（m3.0.9 T5）。</p>'
     // m3.0.1 T4：报告顶部工作区实际头 / 报告 commit；m3.0.2 T6：顶部显示 commit/tag/consistent 三行真同源。
     def consColor = (consistent=='YES') ? '#2e7d32' : '#c62828'
     sb = sb + '<p class="meta">report_commit（报告采集头）：<span class="ev">' + esc(commit) + '</span></p>'
     sb = sb + '<p class="meta">deploy_tag（tag 指向 SHA）：' + esc(deployTag) + '　<span class="ev">' + esc(tagCommit) + '</span></p>'
     sb = sb + '<p class="meta">deployed_head（工作区实际头）：<span class="ev">' + esc(deployedHead) +
         '</span>　同源（commit==tagCommit）：<span style="color:' + consColor + ';font-weight:700">' + esc(consistent) + '</span></p>'
-    if (auditHint) sb = sb + '<p class="note" style="color:#c62828;font-weight:700">⚠ ' + esc(auditHint) + '</p>'
+    // m3.0.9 T1（H1）：顶部一行写清"用哪个 SHA 审计"；tree-equal 的 auditHint 是绿色说明而非红字告警。
+    if (auditLine) sb = sb + '<p class="meta" style="color:#2e7d32;font-weight:700">' + esc(auditLine) + '</p>'
+    if (auditHint) {
+        def auditBad = (consistent != 'YES') || (auditMode == 'unknown')
+        def ac = auditBad ? '#c62828' : '#2e7d32'
+        sb = sb + '<p class="note" style="color:' + ac + ';font-weight:700">' + (auditBad ? '⚠ ' : '✓ ') + esc(auditHint) + '</p>'
+    }
     if (heavyNote) sb = sb + '<p class="note" style="color:#ef6c00">⚠ ' + esc(heavyNote) + '</p>'
     // m2.5.1 P2-2：配额证据过期告警（WARN 不判 FAIL），顶部显式提示构建将被拦。
     if (quotaWarnNote) sb = sb + '<p class="note" style="color:#ef6c00">⚠ ' + esc(quotaWarnNote) + '</p>'
