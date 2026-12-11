@@ -82,7 +82,7 @@ make verify                   # 全量验收矩阵 AC-1~22
 - 构建资源配额：[运维/构建资源配额.md](运维/构建资源配额.md)（四项铁律 / quota-guard / Quota gate）
 - 架构决策记录：[records/ADR-*.md](records/)
 - 服务手册：[services/](services/)
-- 分支分析：[分支分析/](分支分析/)（四分支图谱与现状 + 优化与待办清单，2026-12-11）
+- 分支分析：[分支分析/](分支分析/)（四分支图谱与现状 + 优化与待办清单 + Docker 架构分析，2026-12-11）
 
 ## 门禁
 
@@ -135,3 +135,4 @@ make verify                   # 全量验收矩阵 AC-1~22
 | DOC-P-011 | M3.0 封版记录（11 tag / 能力 / 证据索引 / 已知限制） | docs/records/M3.0-封版记录.md | 规程 | review | zeek.zhao | 6 | M3.0.10 |
 | DOC-R-003 | 分支分析报告（四分支图谱/现状/可复现命令） | docs/分支分析/分支分析-20261211.md | 参考 | review | zeek.zhao | 6 | 分支收敛 |
 | DOC-R-004 | 优化与待办清单（9 项/优先级/建议） | docs/分支分析/优化与待办-20261211.md | 参考 | review | zeek.zhao | 6 | DOC-R-003 |
+| DOC-R-005 | 各分支 Docker 架构（拓扑/对外暴露/依赖访问） | docs/分支分析/Docker架构分析-20261211.md | 参考 | review | zeek.zhao | 6 | DOC-R-003 |
