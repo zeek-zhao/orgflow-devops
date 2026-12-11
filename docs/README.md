@@ -1,6 +1,6 @@
 # orgflow 最小 DevOps 底座 · 文档入口
 
-> 状态：适用 | 最后核对：2026-11-26 | 对应分支：feat/m2-gerrit-cgit-harbor（M2.1 封版 m2.1-v1.0 + M2.2 启动）
+> 状态：适用 | 最后核对：2026-12-11 | 对应分支：feat/m2-gerrit-cgit-harbor（M3.0 封版 m3.0.10）
 
 
 > 13 服务单机自托管底座：M0 七服务（DNS → 证书 → Caddy 唯一入口 → OpenLDAP → HomePage → Router）+ M1 两服务（Jenkins controller + SSH agent）+ M2.1 两服务（Gerrit + cgit）+ M2.2 一服务（registry 轻量镜像仓库）+ M2.3 一服务（builder，rootless BuildKit）。Jenkins 手册见 [jenkins.md](services/jenkins.md)。
@@ -82,6 +82,7 @@ make verify                   # 全量验收矩阵 AC-1~22
 - 构建资源配额：[运维/构建资源配额.md](运维/构建资源配额.md)（四项铁律 / quota-guard / Quota gate）
 - 架构决策记录：[records/ADR-*.md](records/)
 - 服务手册：[services/](services/)
+- 分支分析：[分支分析/](分支分析/)（四分支图谱与现状 + 优化与待办清单，2026-12-11）
 
 ## 门禁
 
@@ -132,3 +133,5 @@ make verify                   # 全量验收矩阵 AC-1~22
 | DOC-E-011 | 构建资源配额（四项铁律 / quota-guard / Quota gate） | docs/运维/构建资源配额.md | 规程 | review | zeek.zhao | 6 | M2.5-P0 |
 | DOC-P-010 | 容量与清理（disk-report / prune-images / 水位阈值） | docs/运维/容量与清理.md | 规程 | review | zeek.zhao | 6 | M3.0 |
 | DOC-P-011 | M3.0 封版记录（11 tag / 能力 / 证据索引 / 已知限制） | docs/records/M3.0-封版记录.md | 规程 | review | zeek.zhao | 6 | M3.0.10 |
+| DOC-R-003 | 分支分析报告（四分支图谱/现状/可复现命令） | docs/分支分析/分支分析-20261211.md | 参考 | review | zeek.zhao | 6 | 分支收敛 |
+| DOC-R-004 | 优化与待办清单（9 项/优先级/建议） | docs/分支分析/优化与待办-20261211.md | 参考 | review | zeek.zhao | 6 | DOC-R-003 |
